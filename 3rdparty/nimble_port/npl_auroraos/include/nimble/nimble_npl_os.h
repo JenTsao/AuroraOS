@@ -15,6 +15,8 @@ extern "C" {
 
 typedef uint32_t ble_npl_time_t;
 typedef int32_t ble_npl_stime_t;
+typedef int32_t ble_npl_atomic_t;
+typedef int32_t ble_npl_atomic_val_t;
 
 // Forward declare AuroraOS primitive wrappers
 struct ble_npl_event {

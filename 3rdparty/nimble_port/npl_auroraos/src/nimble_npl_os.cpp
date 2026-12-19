@@ -106,6 +106,63 @@ void ble_npl_hw_exit_critical(uint32_t ctx) {
 }
 
 // ========================================================
+// Atomics (NimBLE >= 1.11 NPL contract)
+// Use Arch::irq_save/irq_restore rather than __atomic_* builtins so
+// Cortex-M0+ / bare-metal targets never pull in libatomic helpers.
+// ========================================================
+ble_npl_atomic_val_t ble_npl_atomic_get(const ble_npl_atomic_t *target) {
+    const uint32_t ctx = Arch::irq_save();
+    const ble_npl_atomic_val_t val = *reinterpret_cast<const volatile ble_npl_atomic_t *>(target);
+    Arch::irq_restore(ctx);
+    return val;
+}
+
+ble_npl_atomic_val_t ble_npl_atomic_set(ble_npl_atomic_t *target, ble_npl_atomic_val_t value) {
+    const uint32_t ctx = Arch::irq_save();
+    volatile ble_npl_atomic_t *p = target;
+    const ble_npl_atomic_val_t prev = *p;
+    *p = value;
+    Arch::irq_restore(ctx);
+    return prev;
+}
+
+ble_npl_atomic_val_t ble_npl_atomic_add(ble_npl_atomic_t *target, ble_npl_atomic_val_t value) {
+    const uint32_t ctx = Arch::irq_save();
+    volatile ble_npl_atomic_t *p = target;
+    const ble_npl_atomic_val_t prev = *p;
+    *p = prev + value;
+    Arch::irq_restore(ctx);
+    return prev;
+}
+
+ble_npl_atomic_val_t ble_npl_atomic_sub(ble_npl_atomic_t *target, ble_npl_atomic_val_t value) {
+    const uint32_t ctx = Arch::irq_save();
+    volatile ble_npl_atomic_t *p = target;
+    const ble_npl_atomic_val_t prev = *p;
+    *p = prev - value;
+    Arch::irq_restore(ctx);
+    return prev;
+}
+
+ble_npl_atomic_val_t ble_npl_atomic_or(ble_npl_atomic_t *target, ble_npl_atomic_val_t value) {
+    const uint32_t ctx = Arch::irq_save();
+    volatile ble_npl_atomic_t *p = target;
+    const ble_npl_atomic_val_t prev = *p;
+    *p = prev | value;
+    Arch::irq_restore(ctx);
+    return prev;
+}
+
+ble_npl_atomic_val_t ble_npl_atomic_and(ble_npl_atomic_t *target, ble_npl_atomic_val_t value) {
+    const uint32_t ctx = Arch::irq_save();
+    volatile ble_npl_atomic_t *p = target;
+    const ble_npl_atomic_val_t prev = *p;
+    *p = prev & value;
+    Arch::irq_restore(ctx);
+    return prev;
+}
+
+// ========================================================
 // Event Queue
 // ========================================================
 // We map ble_npl_eventq to a MessageQueue<struct ble_npl_event*, 32>
