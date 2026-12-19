@@ -319,7 +319,11 @@ static void dhcp_service_loop(const char* tag) {
                     // Socket 泄漏与重复心跳
                     // ========================================================
                     DistributedSoftBus::instance().init();
-                    aurora::february::FirmwareBridge::instance().bind_distributed_softbus();
+                    aurora::february::bind_distributed_softbus(
+                        DistributedSoftBus::instance(),
+                        [](const char* dev_id, char ip_out[16]) -> bool {
+                            return DeviceRouteTable::instance().find_device_ip(dev_id, ip_out);
+                        });
 
                     // 1. 创建独立的软总线监听线程 (高优先级，静态栈避免触发 CONFIG_NO_DYNAMIC_ALLOCATION)
 #if defined(ARCH_RISCV32) || defined(ARCH_AARCH64)

@@ -59,7 +59,9 @@ enum class AuditEvent : uint8_t {
     SysUnknown = 34,   // 未知 SVC（潜在攻击探测）
 
     // 审计规则告警
-    AuditAlert = 40 // 规则引擎产生的告警
+    AuditAlert = 40,    // 规则引擎产生的告警
+    AgentToolCall = 41, // February 高权限 Agent 工具调用
+    AgentDenied = 42    // February 高权限 Agent 越权/未确认拒绝
 };
 
 // 审计条目（32 字节，缓存行友好，适合环形缓冲区高吞吐）
@@ -214,6 +216,10 @@ private:
             return "svc_unknown";
         case AuditEvent::AuditAlert:
             return "ALERT";
+        case AuditEvent::AgentToolCall:
+            return "agent_call";
+        case AuditEvent::AgentDenied:
+            return "agent_deny";
         default:
             return "?";
         }

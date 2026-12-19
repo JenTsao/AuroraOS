@@ -259,9 +259,11 @@ auroraOS/
 | AI 运行时 | February 意图引擎 (EventBus + 规则表 + 唤醒词门控) | ✅ | 传感器驱动 (步数/心率/电量) + 文本规则匹配，CooldownGate + LevelLatch 防抖，经 EventBus 发布意图 |
 | AI 运行时 | February Planner (固定深度规划器) | ✅ | 单意图 → 有序动作序列 (≤4 步)，静态 PlanRule 表，`set_rules()` 运行时替换，零堆分配 |
 | AI 运行时 | February Persona (人格/语音) | ✅ | 固定回复模板 + 4 种语调 (Calm/Friendly/Professional/Minimal)，负责语音文本输出 |
-| AI 运行时 | February SoftBus (跨设备传输) | ✅ | 二进制意图帧编解码 + 传输适配层 + OpenHarmony 适配器，远程意图可让渡给本地处理 |
-| AI 运行时 | February PeerTable + 板级绑定 | ✅ | 固定容量对等节点表 (last-seen/TX-RX/会话)，`board_bind.hpp` 10 行完成板级接入，Kconfig 可裁剪 |
-| AI 运行时 | February 固件集成状态 | ✅ | 经 `ai/february/firmware_bridge.hpp` 编入 `lm3s6965-qb` (`apps/kernel.cpp` + `apps/net_app.cpp`) 与 `miband8` (`apps/watch/watch_app.cpp`) 系统服务主循环，打通传感器采集、`NotificationCenter` 通知浮层、`PowerManager`、`AppControlBlock` 与 `DistributedSoftBus` (`0xFB02` 二进制意图帧收发与节点发现) 闭环 |
+| AI 运行时 | February SoftBus (跨设备传输) | ✅ | 二进制意图帧编解码 + 传输适配层 + OpenHarmony 适配器；`DistributedSoftBus` 对入/出站 `0xFB02` 帧强制执行 HMAC-SHA256 验签与按 `peer_id` 防重放，远程意图可让渡给本地处理 |
+| AI 运行时 | February PeerTable + 板级绑定 | ✅ | 固定容量对等节点表 (last-seen/TX-RX/会话)，`board_bind.hpp` 10 行完成板级接入；`ai/february/Kconfig` 已接入根 `Kconfig` 并与 `config.hpp` 宏同源裁剪 |
+| AI 运行时 | February 外接大模型 API (`llm_*.hpp` + `scripts/llm_proxy.py`) | ✅ | 零堆 OpenAI 兼容 Chat Completions 客户端（含嵌套感知零堆 JSON 编解码、防 CRLF 注入 HTTP/1.1 + chunked 解码、lwIP Socket TCP 传输与 UART/BLE CRC32 帧代理传输）；配套零依赖本地 TLS 转发脚本 `scripts/llm_proxy.py`（支持 OpenAI/DeepSeek/Ollama/离线 Mock），Kconfig 默认对窄 SRAM 板关闭，通过 `AURORA_KCONFIG_OVERLAY=config/presets/mps2-an500-llm-agent.config` 一键启用 |
+| AI 运行时 | February 系统级高权限 Agent (`agent_*.hpp`) | ✅ | 策略模式工具注册表 + 有界 ReAct 多步循环 + 本地规则优先回退 (`ask_assistant`)；16 个内置系统工具（只读遥测/内存/任务/VFS/节点/CSpace/审计、服务控制通知/DND/电源/App/SoftBus、高危 `task_kill`/`vfs_write`/`fw_control`/`sys_reboot`）；强制分级 `AgentCap` 能力位图、可选内核 `CSpace` 能力门控、高危操作一次性确认令牌与 `AuditEngine` 审计闭环，接入 `aurorash` `ai`/`agent` 命令 |
+| AI 运行时 | February 固件集成状态 | ✅ | 经 `ai/february/firmware_bridge.hpp`（运行时传输回调绑定，无 ODR 违例）编入 `lm3s6965-qb` (`apps/kernel.cpp` + `apps/net_app.cpp`) 与 `miband8` (`apps/watch/watch_app.cpp`) 系统服务主循环，打通传感器采集、`NotificationCenter` 通知浮层、`PowerManager`、`AppControlBlock` 与 `DistributedSoftBus` (`0xFB02` 鉴权二进制意图帧单播/广播收发与节点发现) 闭环 |
 | 移植 | Cortex-M3 (LM3S6965, QEMU) | ✅ | 主 HIL 平台，完整可运行 |
 | 移植 | RISC-V RV32 (QEMU) | ✅ | 独立异常向量，完整可运行 |
 | 移植 | Cortex-M0+ (Nucleo-L031K6) | ✅ | 8KB SRAM / 64KB Flash 极简优化适配，BSS 精简至 4.8KB，稳固运行 Shell 与 VFS |
@@ -273,7 +275,7 @@ auroraOS/
 | 实验性 | SoftGPU (experimental/soft_gpu_device) | ❌ | `experimental/` 下源存在，无 CMake 目标；稳定版软 GPU `drivers/gpu/soft_gpu.cpp` 已编入固件（见根 CMakeLists.txt SOURCES） |
 | 实验性 | GUIX 图形框架 | 🚧 | 窗口合成器 + 多态窗口 + 脏矩形差量合并 + 2D光栅化原语 + Widget 控件树；仅参与 host 测试编译，未入固件 |
 | 实验性 | WiFi 驱动 (RTL8187L/RTL8812AU) | 🚧 | 驱动已实现，缺物理 USB 硬件 |
-| 工程 | 主机单元测试 | ✅ | 957 个 GoogleTest + SdkContractSync 契约一致性校验（ctest 共 958 项；新增 3 项 `SchedulerTest` 临界区原子性/`sleep_ms` 回归测试，含 13 项 `VfsAudit*` VFS/RamFS/ProcFS/PhotonCache/LittleFS/SoftBus P0-P2 修复回归测试、8 项 `BitmapFontTest` UTF-8/4bpp 抗锯齿/VFS `.afont` 按需查表/LRU 缓存与分带一致测试、5 项网络分层 LinkLayer/ProtocolRegistry 解耦测试与 18 项 QuickJS 声明式 UI 控件树测试；含 18 项高斯模糊算子/软 GPU 命令测试、11 项 UI 渲染管线模糊测试、11 项安全负向测试、February AI 框架端到端/可靠性/SoftBus 集成测试、通知浮层与根容器测试与 I2C 总线串行化测试，`ctest -R February` 可单独运行） |
+| 工程 | 主机单元测试 | ✅ | 983 个 GoogleTest + SdkContractSync 契约一致性校验（ctest 共 984 项；新增 14 项 February 外接大模型 API / 高权限系统 Agent / `0xFB02` 鉴权防重放与单次发包回归测试，含 3 项 `SchedulerTest` 临界区原子性/`sleep_ms` 回归测试、13 项 `VfsAudit*` VFS/RamFS/ProcFS/PhotonCache/LittleFS/SoftBus P0-P2 修复回归测试、8 项 `BitmapFontTest` UTF-8/4bpp 抗锯齿/VFS `.afont` 按需查表/LRU 缓存与分带一致测试、5 项网络分层 LinkLayer/ProtocolRegistry 解耦测试与 18 项 QuickJS 声明式 UI 控件树测试；含 18 项高斯模糊算子/软 GPU 命令测试、11 项 UI 渲染管线模糊测试、11 项安全负向测试、February AI 框架端到端/可靠性/SoftBus/LLM/Agent 集成测试、通知浮层与根容器测试与 I2C 总线串行化测试，`ctest -R February` 可单独运行） |
 | 工程 | CI/CD (GitHub Actions) | ✅ | 28 jobs：6 目标固件构建 (LM3S6965 / RV32 / M0+ / MiBand8 / AArch64 / Cortex-M7) + 单元测试（64 位阻塞 + 32 位 bootstrap） + 安全负向测试 + ASAN+UBSAN + TSAN 并发检测 + clang-tidy + cppcheck + CodeQL 跨文件数据流分析 + clang-format 增量门禁 + 编译告警棘轮 (`-Wall -Wextra` 全固件 + 主机测试，4/6 板已有基线，rv32/aarch64 暂为报告模式) + 覆盖率 ratchet + 模糊测试（PR 30s 冒烟 + 夜间 4 harness × 600s 长跑，corpus 跨运行缓存） + 性能基准 + 固件大小预算 (`config/size_budget.json` 按板硬限 + 段棘轮) + Kconfig 覆盖矩阵（net-off / Lua-on / QuickJS-off） + SDK 模板编译 + 启动镜像契约校验 + 合规基线 + 架构依赖方向扫描 + gitleaks 密钥扫描 + Release；QEMU 串口断言与 HIL 脚本内置于各 QEMU 构建 Job，HIL 为 QEMU 仿真验证 |
 | 工程 | 性能度量 Metrics (DWT) | ✅ | DWT 采样 + QEMU 基准测试套件 (benchmark_runner.py 自动化采集 ProcFS 指标输出 benchmark_report.md) |
 
@@ -523,33 +525,55 @@ auroraOS 采用经典的**纵向分层 + 横向能力隔离**架构：自顶向�
 
 ## 🤖 AI 运行时 (February)
 
-auroraOS 内置一套轻量级、可裁剪的**嵌入式 AI 运行时** (`ai/`)，代号 **February**，作为万物互联智能 AIOS 的端侧智能核心，面向智能手表、物联网终端及各类智能设备，负责把传感器信号与跨设备消息转化为可执行的意图 (Intent)。它由两套实现并存：遗留的 `ai/intent_engine.hpp`（传感器步数规则直接升降应用优先级），以及重新设计的模块化运行时 `ai/february/`（Phase 2.2 跨设备意图引擎）。February 的设计目标是**确定性、零堆分配、固定容量、可静态配置**，不使用任何大模型推理，全部路径可在资源受限目标 (Cortex-M0+, 8KB RAM) 上编译运行，让海量互联设备都能拥有本地智能。
+auroraOS 内置一套轻量级、可裁剪的**嵌入式 AI 运行时** (`ai/`)，代号 **February**，作为万物互联智能 AIOS 的端侧智能核心，面向智能手表、物联网终端及各类智能设备，采用**「本地确定性规则优先 + 可选外接大模型 API 与系统级高权限 Agent」**混合架构。仓库同时保留遗留实现 `ai/intent_engine.hpp` 与模块化主线 `ai/february/`。全部模块均为 header-only、零堆分配、固定容量并受根 `Kconfig`（`source "ai/february/Kconfig"`）裁剪：窄 SRAM 目标（如 Cortex-M0+ / 8KB RAM）可完全关闭外部 LLM 与 Agent，无体积开销。
 
 ### 模块构成
 
-February 运行时由五个协作模块组成，全部为 header-only 设计，通过 `EventBus` 解耦：
+February 运行时由核心端侧引擎与可选外部大模型 / 系统 Agent 扩展组成，通过 `EventBus` 与能力钩子解耦：
 
-- **EventBus**：中枢事件总线，订阅者以 `callback(Event)` 注册，发布零拷贝广播；所有模块通过它异步通信，避免直接耦合。
-- **IntentEngine**：意图引擎。订阅平台事件（步数、心率、电量、消息通知等），用文本规则表做关键词匹配，经 `CooldownGate`（冷却门控）与 `LevelLatch`（电平锁存）两级防抖后，通过 EventBus 发布结构化意图。规则表由 `add_rule()` 在编译期/运行期填充，引擎自身不持有任何外部状态副本。
-- **Planner**：固定深度规划器。接收单个意图，按静态 `PlanRule` 表展开为有序动作序列（单意图最多 4 步动作，展开深度固定为 1 层），`set_rules()` 可在运行时整体替换规则表。规划过程无堆分配，输出直接供执行层消费。
-- **Persona**：人格/语音层。持有固定回复模板与四种语调（Calm / Friendly / Professional / Minimal），将意图映射为面向用户的自然语言文本，是语音/提示内容的来源。
-- **SoftBus**：跨设备传输层。提供二进制意图帧的编解码 (`codec.hpp`)、传输适配层 (`transport.hpp`) 与 OpenHarmony 适配器 (`oh_adapter.hpp`)；远端到达的意图可被让渡 (defer) 给本地引擎处理，实现设备间意图协同。
+- **EventBus**：定长环形事件总线，订阅者以优先级注册 `callback(Event)`，事件按值入队、支持 `FebruaryCrit` 临界区保护。
+- **IntentEngine**：端侧规则意图引擎。订阅传感器/聚合事件（步数、心率、电量、时间上下文、抬腕姿态）并用静态文本规则表（`set_rules()`）与多轮指代解析识别意图，经 `CooldownGate` + `LevelLatch` 防抖后发布至 EventBus。
+- **Planner & Persona**：固定深度规划器（静态 `PlanRule` 表，单意图 ≤4 步，支持 `set_rules()` 替换）与零 libc 手写模板人格层。
+- **三层记忆 & SoftBus**：`SessionMemory` / `WorkingMemory`（Q8 时间衰减）/ `EpisodicMemory`（习惯规则 + KV 钩子）/ `DeviceGraph` + `PeerTable`；跨设备二进制意图帧 (`0xFB02`) 在 `DistributedSoftBus` 传输层强制执行 HMAC-SHA256 验签与按 `peer_id` 防重放，远程意图可让渡给本地处理。
+- **外接大模型 API (`llm_*.hpp`)**：零堆 OpenAI 兼容 `/v1/chat/completions` 客户端与嵌套感知 JSON 编解码器 (`json_codec.hpp`)；提供防 CRLF 注入的 HTTP/1.1（含 chunked 解码）lwIP TCP 传输 (`llm_transport_socket.hpp`) 以及面向无 lwIP 设备的 UART/BLE CRC32 帧代理传输 (`llm_transport.hpp`)。配套零依赖本地 TLS 伴生代理 `scripts/llm_proxy.py`（支持 OpenAI / DeepSeek / Ollama / `--mock` 离线模式，并将响应精简至 MCU 缓冲区上限内）。
+- **系统级高权限 Agent (`agent_*.hpp`)**：策略模式工具注册表 + 有界 ReAct 多步循环 + 本地规则优先回退 (`ask_assistant`)。内置 16 个系统工具（只读遥测 `sys_info`/`mem_info`/`task_list`/`vfs_read`/`net_peers`/`cap_list`/`audit_tail`、服务控制 `notify_user`/`set_dnd`/`set_power_mode`/`app_transition`/`softbus_publish`、高危管理 `task_kill`/`vfs_write`/`fw_control`/`sys_reboot`）。严格遵守能力边界：所有工具调用必须通过分级 `AgentCap` 位图与可选内核 `CSpace` 能力校验，高危操作默认生成一次性确认令牌（`agent approve <token>` / `agent deny <token>`），全链路写入环形审计日志并桥接至 `/proc/audit_log`（`AuditEngine`）。
 
-对等节点信息由 **PeerTable** 维护（固定容量，记录 last-seen、TX/RX 计数与会话状态），接入具体硬件只需在 `board_bind.hpp` 中约 10 行即可完成板级绑定。所有 AI 模块均通过 Kconfig 特性开关裁剪，未启用的目标不产生任何代码体积开销。
+### 快速启用外接大模型与高权限 Agent
+
+```bash
+# 1. 启动宿主机本地 TLS 转发代理（或 --mock 离线联调，勿硬编码密钥）
+export OPENAI_API_KEY="your-api-key"
+python scripts/llm_proxy.py --upstream https://api.openai.com/v1 --listen 127.0.0.1:8080
+
+# 2. 使用 Kconfig Overlay 为大内存目标（如 Cortex-M7 MPS2-AN500）开启 LLM + Agent + Shell 命令
+cmake -S . -B build_m7_agent -DBOARD=qemu_mps2_an500 \
+  -DCMAKE_TOOLCHAIN_FILE=config/toolchain.cmake \
+  -DAURORA_KCONFIG_OVERLAY=config/presets/mps2-an500-llm-agent.config
+
+# 3. aurorash 交互示例（QEMU SLIRP 默认宿主机网关 10.0.2.2）
+# aurora> ai config 10.0.2.2 8080 gpt-4o-mini
+# aurora> ai key <token>          # 仅存内存，脱敏回显，不写日志
+# aurora> ai status               # 命中本地规则则零延迟响应，未知语句自动转外接 LLM/Agent
+# aurora> agent caps admin        # 授予系统管理能力（仍受高危二段确认门控）
+# aurora> agent run 检查当前任务并终止异常任务 3
+# aurora> agent approve <token>   # 二次确认放行高危操作
+# aurora> agent audit             # 查看 Agent 审计日志
+```
 
 ### 关键文件
 
 | 文件 | 职责 |
 |------|------|
 | `ai/intent_engine.hpp` | 遗留意图引擎：传感器步数规则驱动的应用优先级升降 |
-| `ai/february/types.hpp` | 通用类型：Event / Intent / Action / DeviceId |
-| `ai/february/event_bus.hpp` | 订阅/发布事件总线 |
-| `ai/february/intent_engine.hpp` | 规则表 + 唤醒词门控的意图识别 |
-| `ai/february/planner.hpp` | 静态规则表的固定深度规划器 |
-| `ai/february/persona.hpp` | 模板回复与语调管理 |
-| `ai/february/softbus/*.hpp` | 意图帧编解码、传输适配、OpenHarmony 适配 |
-| `ai/february/peer_table.hpp` | 固定容量对等节点表 |
-| `ai/february/board_bind.hpp` | 板级接入适配（约 10 行绑定） |
+| `ai/february/types.hpp` / `config.hpp` / `Kconfig` | 通用类型与 Kconfig 同源裁剪开关 |
+| `ai/february/event_bus.hpp` / `intent_engine.hpp` | 事件总线、规则表 + 唤醒词门控 + 多轮指代意图识别 |
+| `ai/february/planner.hpp` / `persona.hpp` | 静态规则表的固定深度规划器与零 libc 模板回复 |
+| `ai/february/softbus_*.hpp` / `peer_table.hpp` | `0xFB02` 意图帧编解码、传输适配、OpenHarmony 适配与节点表 |
+| `ai/february/firmware_bridge.hpp` / `board_bind.hpp` | 固件级闭环桥接（显式传输回调，无 ODR 违例）与板级接入 |
+| `ai/february/json_codec.hpp` / `llm_*.hpp` | 零堆 JSON 编解码、OpenAI 兼容 LLM 客户端、lwIP HTTP/1.1 与 UART/BLE 帧代理传输 |
+| `ai/february/agent_policy.hpp` / `agent_runtime.hpp` | `AgentCap` 分级权限、CSpace 门控、高危二次确认、审计环与有界 ReAct 运行时 |
+| `ai/february/agent_system_tools.hpp` / `agent_shell.hpp` | 16 个内置系统工具集与 `aurorash` `ai`/`agent` 命令分发 |
+| `scripts/llm_proxy.py` | 零依赖 Python 3 本地 TLS 伴生转发代理与离线 Mock 服务 |
 
 ---
 

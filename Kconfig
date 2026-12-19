@@ -339,5 +339,6 @@ config QUICKJS_ENGINE
 
 endmenu
 
+source "ai/february/Kconfig"
 source "Kconfig.miband"
 

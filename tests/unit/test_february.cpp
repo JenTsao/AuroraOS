@@ -748,6 +748,10 @@ TEST(FebruaryFirmwareBridgeTest, DistributedSoftBusRxAndTxClosedLoop) {
 
     auto& bridge = FirmwareBridge::instance();
     ASSERT_TRUE(bridge.init(nullptr));
+    aurora::february::bind_distributed_softbus(
+        dist_bus, [](const char* dev_id, char ip_out[16]) -> bool {
+            return DeviceRouteTable::instance().find_device_ip(dev_id, ip_out);
+        });
 
     // 1. Simulate authenticated peer discovery callback registering peer in PeerTable
     PeerTable::instance().clear();
@@ -780,17 +784,23 @@ TEST(FebruaryFirmwareBridgeTest, DistributedSoftBusRxAndTxClosedLoop) {
     EXPECT_TRUE(dist_bus.process_beacon_message("10.0.2.25", beacon_json, 1000));
     EXPECT_NE(PeerTable::instance().find_by_network_id(peer_dev_id), nullptr);
 
-    // 2. Inbound UDP 8899 binary February Intent frame -> DistributedSoftBus ->
-    //    SoftBus::on_bytes_received -> FebruaryService::run_once -> Overlay
+    // 2. Inbound UDP 8899 HMAC-authenticated binary February Intent frame ->
+    //    DistributedSoftBus -> SoftBus::on_bytes_received -> FebruaryService::run_once -> Overlay
     Intent remote_remind;
     remote_remind.type = IntentType::RemindRest;
     remote_remind.confidence_x1000 = 880;
     copy_cstr(remote_remind.text, sizeof(remote_remind.text), "remote rest alert");
 
-    uint8_t frame[kSoftBusFrameMax]{};
+    uint8_t raw_frame[kSoftBusFrameMax]{};
     const uint32_t expected_peer_id = FirmwareBridge::hash_device_id(peer_dev_id);
-    const unsigned frame_len = softbus_pack_intent(remote_remind, expected_peer_id, 2000, frame, sizeof(frame));
-    ASSERT_GT(frame_len, 0u);
+    const unsigned raw_len =
+        softbus_pack_intent(remote_remind, expected_peer_id, 2000, raw_frame, sizeof(raw_frame));
+    ASSERT_GT(raw_len, 0u);
+
+    uint8_t signed_frame[DistributedSoftBus::kIntentMaxSignedFrameLen]{};
+    const size_t signed_len =
+        dist_bus.sign_intent_frame(raw_frame, raw_len, signed_frame, sizeof(signed_frame), 1u);
+    ASSERT_EQ(signed_len, raw_len + DistributedSoftBus::kIntentAuthTrailerLen);
 
     overlay.hide();
     aurora::NotificationCenter::instance().clear();
@@ -802,7 +812,7 @@ TEST(FebruaryFirmwareBridgeTest, DistributedSoftBusRxAndTxClosedLoop) {
     pkt_ctx.src_port = 8899;
     pkt_ctx.dst_port = DistributedSoftBus::SOFTBUS_PORT;
 
-    dist_bus.on_packet(pkt_ctx, frame, frame_len);
+    dist_bus.on_packet(pkt_ctx, signed_frame, signed_len);
     EXPECT_GE(SoftBus::instance().pending(), 1u);
 
     // Step firmware bridge to drain SoftBus and execute the remote intent
@@ -810,12 +820,16 @@ TEST(FebruaryFirmwareBridgeTest, DistributedSoftBusRxAndTxClosedLoop) {
     EXPECT_TRUE(overlay.is_visible());
     EXPECT_TRUE(contains_ci(overlay.current_.body, "Rest reminder"));
 
-    // 3. Outbound PublishRemote -> SoftBusTransportOps -> DistributedSoftBus::send_raw_frame
-    static uint8_t tx_captured[kSoftBusFrameMax]{};
+    // 3. Outbound PublishRemote -> SoftBusTransportOps -> DistributedSoftBus::send_raw_frame_to
+    //    Verify single TX (no P1 double-send) and automatic HMAC signing on the wire.
+    static uint8_t tx_captured[DistributedSoftBus::kIntentMaxSignedFrameLen]{};
     static size_t tx_captured_len = 0;
+    static unsigned tx_call_count = 0;
     tx_captured_len = 0;
+    tx_call_count = 0;
     dist_bus.set_tx_hook(
         [](const void* data, size_t len, void*) -> int {
+            ++tx_call_count;
             if (len <= sizeof(tx_captured)) {
                 std::memcpy(tx_captured, data, len);
                 tx_captured_len = len;
@@ -829,17 +843,81 @@ TEST(FebruaryFirmwareBridgeTest, DistributedSoftBusRxAndTxClosedLoop) {
     out_intent.confidence_x1000 = 910;
     copy_cstr(out_intent.text, sizeof(out_intent.text), "sync health");
     EXPECT_TRUE(FebruaryService::instance().publish_remote(expected_peer_id, out_intent, 2500));
-    EXPECT_GT(tx_captured_len, 0u);
+    EXPECT_EQ(tx_call_count, 1u);
+    ASSERT_GT(tx_captured_len, DistributedSoftBus::kIntentAuthTrailerLen);
+
+    size_t verified_raw_len = 0;
+    uint32_t verified_seq = 0;
+    uint32_t verified_peer = 0;
+    ASSERT_TRUE(dist_bus.verify_intent_frame(tx_captured, tx_captured_len, &verified_raw_len,
+                                             &verified_seq, &verified_peer));
+    EXPECT_EQ(verified_seq, 1u);
 
     Intent unpacked;
     uint32_t unpacked_peer = 0;
     uint32_t unpacked_ts = 0;
-    ASSERT_TRUE(softbus_unpack_intent(tx_captured, static_cast<unsigned>(tx_captured_len), unpacked, unpacked_peer,
-                                      unpacked_ts));
+    ASSERT_TRUE(softbus_unpack_intent(tx_captured, static_cast<unsigned>(verified_raw_len),
+                                      unpacked, unpacked_peer, unpacked_ts));
     EXPECT_EQ(unpacked.type, IntentType::QueryHealth);
     EXPECT_STREQ(unpacked.text, "sync health");
 
     dist_bus.set_tx_hook(nullptr, nullptr);
+    bridge.set_raw_tx(nullptr, nullptr);
     aurora::NotificationCenter::instance().set_overlay(nullptr);
+    FebruaryCrit::set(nullptr, nullptr);
+}
+
+TEST(FebruaryFirmwareBridgeTest, DistributedSoftBusRejectsUnsignedTamperedReplayedAndUnboundTx) {
+    DistributedSoftBus& dist_bus = DistributedSoftBus::instance();
+    dist_bus.reset_security_state();
+    dist_bus.clear_keys();
+
+    auto& bridge = FirmwareBridge::instance();
+    bridge.set_raw_tx(nullptr, nullptr);
+    ASSERT_TRUE(bridge.init(nullptr));
+
+    Intent in;
+    in.type = IntentType::BatteryLow;
+    in.confidence_x1000 = 950;
+    copy_cstr(in.text, sizeof(in.text), "spoofed");
+
+    // 1. Unbound raw TX must fail closed (never report fake TX success).
+    ASSERT_TRUE(SoftBus::instance().register_peer(77u, "peer_77", 100u));
+    EXPECT_FALSE(FebruaryService::instance().publish_remote(77u, in, 100u));
+
+    // 2. Bound transport without provisioned key must still fail closed on both TX and RX.
+    aurora::february::bind_distributed_softbus(dist_bus);
+    EXPECT_FALSE(FebruaryService::instance().publish_remote(77u, in, 110u));
+
+    uint8_t raw[kSoftBusFrameMax]{};
+    const unsigned raw_len = softbus_pack_intent(in, 77u, 200u, raw, sizeof(raw));
+    ASSERT_GT(raw_len, 0u);
+    EXPECT_FALSE(dist_bus.process_intent_frame("10.0.2.99", raw, raw_len, 200u));
+    EXPECT_EQ(SoftBus::instance().pending(), 0u);
+
+    // 3. Provision key -> unsigned 0xFB02 frame is STILL rejected.
+    const uint8_t key[32] = {0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                             0x88, 0x99, 0x00, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0,
+                             0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0x87, 0x96};
+    dist_bus.provision_key(key, 1u);
+    EXPECT_FALSE(dist_bus.process_intent_frame("10.0.2.99", raw, raw_len, 210u));
+    EXPECT_EQ(SoftBus::instance().pending(), 0u);
+
+    // 4. Signed frame with 1 tampered byte is rejected.
+    uint8_t signed_buf[DistributedSoftBus::kIntentMaxSignedFrameLen]{};
+    const size_t slen = dist_bus.sign_intent_frame(raw, raw_len, signed_buf, sizeof(signed_buf), 5u);
+    ASSERT_GT(slen, 0u);
+    signed_buf[6] ^= 0xFFu;
+    EXPECT_FALSE(dist_bus.process_intent_frame("10.0.2.99", signed_buf, slen, 220u));
+    EXPECT_EQ(SoftBus::instance().pending(), 0u);
+
+    // 5. Valid signed frame accepted once, then exact replay rejected.
+    signed_buf[6] ^= 0xFFu;
+    EXPECT_TRUE(dist_bus.process_intent_frame("10.0.2.99", signed_buf, slen, 230u));
+    EXPECT_EQ(SoftBus::instance().pending(), 1u);
+    EXPECT_FALSE(dist_bus.process_intent_frame("10.0.2.99", signed_buf, slen, 240u));
+    EXPECT_EQ(SoftBus::instance().pending(), 1u);
+
+    bridge.set_raw_tx(nullptr, nullptr);
     FebruaryCrit::set(nullptr, nullptr);
 }

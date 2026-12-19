@@ -29,11 +29,16 @@
 namespace aurora {
 namespace february {
 
-constexpr uint16_t kSoftBusMagic   = 0xFB02;
-constexpr uint8_t  kSoftBusVersion = 1;
-constexpr unsigned kSoftBusMaxText = 64;
-/** Upper bound of one frame (header + full text). */
-constexpr unsigned kSoftBusFrameMax = 4 + 2 + 4 + 4 + 4 + 4 + 1 + kSoftBusMaxText + 4 + 4;
+constexpr uint16_t kSoftBusMagic          = 0xFB02;
+constexpr uint8_t  kSoftBusVersion        = 1;
+constexpr uint8_t  kSoftBusFlagAuth       = 0x01;
+constexpr unsigned kSoftBusMaxText        = 64;
+constexpr unsigned kSoftBusFrameMin       = 4 + 2 + 4 + 4 + 4 + 4 + 1 + 4 + 4;
+/** Upper bound of one unsigned frame (header + full text). */
+constexpr unsigned kSoftBusFrameMax       = kSoftBusFrameMin + kSoftBusMaxText;
+/** Transport authentication trailer: seq (u32 BE) + HMAC-SHA256 (32 B). */
+constexpr unsigned kSoftBusAuthTrailerLen = 4 + 32;
+constexpr unsigned kSoftBusSignedFrameMax = kSoftBusFrameMax + kSoftBusAuthTrailerLen;
 
 struct SoftBusFrameHeader {
     uint16_t magic;

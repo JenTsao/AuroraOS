@@ -47,12 +47,19 @@ using FirmwareNotifyFn = void (*)(const char* title, const char* body,
                                   bool is_critical, uint32_t now_ms,
                                   void* user);
 
+/**
+ * Runtime raw-frame TX callback registered by the network layer
+ * (e.g. bind_distributed_softbus()). Using an explicit function pointer keeps
+ * FirmwareBridge's class layout and inline method bodies identical across every
+ * translation unit regardless of include order (eliminating the historical
+ * #if defined(AURORA_DISTRIBUTED_BUS_HPP) ODR violation).
+ */
+using FirmwareRawTxFn = int (*)(const char* peer_network_id, const void* data,
+                                unsigned len, void* user) noexcept;
+
 class FirmwareBridge {
 public:
-    static FirmwareBridge& instance() noexcept {
-        static FirmwareBridge inst;
-        return inst;
-    }
+    static FirmwareBridge& instance() noexcept;
 
     /**
      * Initialize February AI service, critical section hooks, capability
@@ -66,7 +73,7 @@ public:
             notify_sink_ = notify_sink;
             notify_user_ = notify_user;
         }
-#if defined(AURORA_NOTIFICATION_CENTER_HPP)
+#if defined(CONFIG_BOARD_MIBAND8) || defined(AURORA_HOST_TEST)
         if (!notify_sink_) {
             notify_sink_ = &FirmwareBridge::default_notification_center_sink;
             notify_user_ = this;
@@ -105,10 +112,6 @@ public:
         softbus_ops_.set_rx_sink = &FirmwareBridge::sb_set_rx_sink;
         softbus_ops_.user = this;
 
-#if defined(AURORA_DISTRIBUTED_BUS_HPP)
-        bind_distributed_softbus();
-#endif
-
         FebruaryCore::instance().reset();
         SoftBus::instance().clear();
 
@@ -136,14 +139,29 @@ public:
         return init(nullptr, nullptr, nullptr);
     }
 
-#if defined(AURORA_DISTRIBUTED_BUS_HPP)
-    void bind_distributed_softbus() noexcept {
-        DistributedSoftBus::instance().set_intent_frame_handler(
-            &FirmwareBridge::on_distributed_intent_frame, this);
-        DistributedSoftBus::instance().set_peer_discovery_handler(
-            &FirmwareBridge::on_distributed_peer_discovered, this);
+    void set_raw_tx(FirmwareRawTxFn fn, void* user = nullptr) noexcept {
+        raw_tx_fn_ = fn;
+        raw_tx_user_ = user;
     }
-#endif
+
+    [[nodiscard]] bool has_raw_tx() const noexcept {
+        return raw_tx_fn_ != nullptr;
+    }
+
+    static void on_distributed_intent_frame(int session_id, const uint8_t* data,
+                                            size_t len, void* /*user*/) noexcept {
+        SoftBus::instance().on_bytes_received(
+            static_cast<SoftBusSessionId>(session_id), data,
+            static_cast<unsigned>(len));
+    }
+
+    static void on_distributed_peer_discovered(const char* device_id,
+                                               const char* /*ip_str*/,
+                                               uint32_t now_tick,
+                                               void* /*user*/) noexcept {
+        const uint32_t peer_id = hash_device_id(device_id);
+        (void)SoftBus::instance().register_peer(peer_id, device_id, now_tick);
+    }
 
     void set_notify_sink(FirmwareNotifyFn fn, void* user = nullptr) noexcept {
         notify_sink_ = fn;
@@ -152,6 +170,10 @@ public:
 
     void set_bound_app(AppControlBlock* app) noexcept {
         bound_app_ = app;
+    }
+
+    [[nodiscard]] AppControlBlock* bound_app() const noexcept {
+        return bound_app_;
     }
 
     /**
@@ -292,7 +314,8 @@ public:
     }
 
 private:
-    FirmwareBridge() noexcept = default;
+    constexpr FirmwareBridge() noexcept = default;
+    static FirmwareBridge storage_;
 
     static void crit_enter(void* user) noexcept {
         auto* self = static_cast<FirmwareBridge*>(user);
@@ -408,27 +431,28 @@ private:
         if (!self) return;
         ++self->app_transition_count_;
         if (!self->bound_app_) return;
-        if (state != 0) {
+        if (state == kAppStateForeground) {
             if (self->bound_app_->state != AppState::FOREGROUND) {
                 self->bound_app_->transition_to(AppState::FOREGROUND);
             }
-        } else {
+        } else if (state == 0 || state == kAppStateBackground) {
             if (self->bound_app_->state == AppState::FOREGROUND) {
                 self->bound_app_->transition_to(AppState::BACKGROUND);
             }
         }
     }
 
-    static void on_publish_remote_cb(uint32_t peer_id, const Intent* intent,
+    static void on_publish_remote_cb(uint32_t /*peer_id*/, const Intent* intent,
                                      void* user) noexcept {
+        // Observability-only hook: FebruaryService::publish_remote() performs
+        // the authoritative SoftBus::publish_intent() call right after this
+        // callback returns; calling publish_intent() here caused double TX.
         auto* self = static_cast<FirmwareBridge*>(user);
         if (!self || !intent) return;
         ++self->remote_publish_count_;
-        SoftBus::instance().publish_intent(peer_id, *intent,
-                                           self->current_now_ms_);
     }
 
-#if defined(AURORA_NOTIFICATION_CENTER_HPP)
+#if defined(CONFIG_BOARD_MIBAND8) || defined(AURORA_HOST_TEST)
     static void default_notification_center_sink(const char* title,
                                                  const char* body,
                                                  bool is_critical,
@@ -475,17 +499,20 @@ private:
         return 0;
     }
 
-    static int sb_send_bytes(SoftBusSessionId /*sid*/, const void* data,
-                             unsigned len, void* /*user*/) noexcept {
-        if (!data || len == 0) {
+    static int sb_send_bytes(SoftBusSessionId sid, const void* data,
+                             unsigned len, void* user) noexcept {
+        auto* self = static_cast<FirmwareBridge*>(user);
+        if (!self || !data || len == 0u || !self->raw_tx_fn_) {
+            // Fail closed: never report fake TX success when no transport is bound.
             return -1;
         }
-#if defined(AURORA_DISTRIBUTED_BUS_HPP)
-        const int sent = DistributedSoftBus::instance().send_raw_frame(data, len);
-        return (sent >= 0) ? 0 : -1;
+        const char* peer_net_id = nullptr;
+#if FEBRUARY_ENABLE_SOFTBUS
+        peer_net_id = SoftBus::instance().network_id_for_session(sid);
 #else
-        return 0;
+        (void)sid;
 #endif
+        return self->raw_tx_fn_(peer_net_id, data, len, self->raw_tx_user_);
     }
 
     static void sb_set_rx_sink(const SoftBusRxSink* sink,
@@ -496,26 +523,11 @@ private:
         }
     }
 
-#if defined(AURORA_DISTRIBUTED_BUS_HPP)
-    static void on_distributed_intent_frame(int session_id, const uint8_t* data,
-                                            size_t len, void* /*user*/) noexcept {
-        SoftBus::instance().on_bytes_received(
-            static_cast<SoftBusSessionId>(session_id), data,
-            static_cast<unsigned>(len));
-    }
-
-    static void on_distributed_peer_discovered(const char* device_id,
-                                               const char* /*ip_str*/,
-                                               uint32_t now_tick,
-                                               void* /*user*/) noexcept {
-        const uint32_t peer_id = hash_device_id(device_id);
-        (void)SoftBus::instance().register_peer(peer_id, device_id, now_tick);
-    }
-#endif
-
     CapabilityHooks hooks_{};
     SoftBusTransportOps softbus_ops_{};
     SoftBusRxSink rx_sink_{};
+    FirmwareRawTxFn raw_tx_fn_ = nullptr;
+    void* raw_tx_user_ = nullptr;
     AppControlBlock* bound_app_ = nullptr;
     FirmwareNotifyFn notify_sink_ = nullptr;
     void* notify_user_ = nullptr;
@@ -542,6 +554,48 @@ private:
     uint32_t app_transition_count_ = 0;
     uint32_t remote_publish_count_ = 0;
 };
+
+inline FirmwareBridge FirmwareBridge::storage_{};
+
+inline FirmwareBridge& FirmwareBridge::instance() noexcept {
+    return storage_;
+}
+
+/**
+ * Bind a DistributedSoftBus instance (and optional route table lookup) to
+ * FirmwareBridge without introducing #if-guarded ODR divergences inside
+ * FirmwareBridge itself.
+ */
+template <typename DistBusT>
+inline void bind_distributed_softbus(DistBusT& bus,
+                                     bool (*resolve_ip)(const char* dev_id, char ip_out[16]) = nullptr) noexcept {
+    struct Binding {
+        DistBusT* bus = nullptr;
+        bool (*resolve_ip)(const char*, char[16]) = nullptr;
+    };
+    static Binding s_binding{};
+    s_binding.bus = &bus;
+    s_binding.resolve_ip = resolve_ip;
+
+    auto& bridge = FirmwareBridge::instance();
+    bus.set_intent_frame_handler(&FirmwareBridge::on_distributed_intent_frame, &bridge);
+    bus.set_peer_discovery_handler(&FirmwareBridge::on_distributed_peer_discovered, &bridge);
+    bridge.set_raw_tx(
+        [](const char* peer_net_id, const void* data, unsigned len, void* user) noexcept -> int {
+            auto* b = static_cast<Binding*>(user);
+            if (!b || !b->bus) {
+                return -1;
+            }
+            char ip_buf[16]{};
+            const char* dest_ip = nullptr;
+            if (peer_net_id && peer_net_id[0] && b->resolve_ip && b->resolve_ip(peer_net_id, ip_buf)) {
+                dest_ip = ip_buf;
+            }
+            const int sent = b->bus->send_raw_frame_to(dest_ip, data, len);
+            return (sent >= 0) ? 0 : -1;
+        },
+        &s_binding);
+}
 
 }  // namespace february
 }  // namespace aurora

@@ -1,13 +1,15 @@
 # February AI runtime - board / product Kconfig fragment
-# Source from the top-level Kconfig:
+# Sourced from the top-level Kconfig:
 #   source "ai/february/Kconfig"
 
 menuconfig FEBRUARY
 	bool "February AI runtime (cross-device OS service)"
+	default n if BOARD_NUCLEO_L031K6
 	default y
 	help
-	  Header-only, zero-heap intent / context / persona / SoftBus service.
-	  Disable on ultra-tiny images that only need legacy IntentEngine.
+	  Header-only, zero-heap intent / context / persona / SoftBus service,
+	  with optional external LLM API client and capability-gated system Agent.
+	  Disable on ultra-tiny 8KB SRAM targets such as Nucleo-L031K6.
 
 if FEBRUARY
 
@@ -43,6 +45,18 @@ config FEBRUARY_REMOTE_YIELD_TO_LOCAL
 	help
 	  Prefer local IntentDetected over SoftBus remote on the same tick.
 
+config FEBRUARY_WORKING_MEMORY
+	bool "WorkingMemory ring with Q8 temporal decay"
+	default y
+
+config FEBRUARY_EPISODIC_MEMORY
+	bool "EpisodicMemory learned habit rules + KV hooks"
+	default y
+
+config FEBRUARY_WORLD_MODEL
+	bool "WorldModel / DeviceGraph capability routing"
+	default y
+
 config FEBRUARY_PLANNER_MAX_STEPS
 	int "Max plan steps per intent"
 	range 1 8
@@ -50,22 +64,45 @@ config FEBRUARY_PLANNER_MAX_STEPS
 	depends on FEBRUARY_PLANNER
 
 config FEBRUARY_SOFTBUS_QUEUE_DEPTH
-	int "SoftBus RX inbox depth"
+	int "SoftBus RX inbox depth (power of 2)"
 	range 2 32
-	default 8
+	default 8 if BOARD_QEMU_AARCH64_VIRT
+	default 4
 	depends on FEBRUARY_SOFTBUS
+
+config FEBRUARY_SENSOR_RING_DEPTH
+	int "SensorAggregator ring depth (power of 2)"
+	range 2 32
+	default 16 if BOARD_QEMU_AARCH64_VIRT
+	default 4
 
 config FEBRUARY_SOFTBUS_MAX_SESSIONS
 	int "Max SoftBus sessions / registered peers"
 	range 1 16
-	default 4
+	default 4 if BOARD_QEMU_AARCH64_VIRT
+	default 2
 	depends on FEBRUARY_SOFTBUS
 
 config FEBRUARY_PEER_TABLE_SIZE
 	int "Peer table slots"
 	range 1 16
-	default 4
+	default 4 if BOARD_QEMU_AARCH64_VIRT
+	default 2
 	depends on FEBRUARY_PEER_TABLE
+
+config FEBRUARY_WORKING_MEMORY_SLOTS
+	int "WorkingMemory ring slots"
+	range 4 64
+	default 32 if BOARD_QEMU_AARCH64_VIRT
+	default 8
+	depends on FEBRUARY_WORKING_MEMORY
+
+config FEBRUARY_EPISODIC_MAX_HABITS
+	int "EpisodicMemory max habit rules"
+	range 1 16
+	default 8 if BOARD_QEMU_AARCH64_VIRT
+	default 4
+	depends on FEBRUARY_EPISODIC_MEMORY
 
 config FEBRUARY_SERVICE_MAX_EVENTS
 	int "Max events drained per run_once"
@@ -82,5 +119,84 @@ config FEBRUARY_SOFTBUS_SESSION
 	string "SoftBus session name"
 	default "february.intent"
 	depends on FEBRUARY_SOFTBUS
+
+menu "External LLM API & High-Privilege Agent"
+
+config FEBRUARY_LLM
+	bool "External LLM API client (OpenAI-compatible HTTP/1.1 + pluggable transport)"
+	default y if BOARD_QEMU_AARCH64_VIRT
+	default n
+	help
+	  Zero-heap OpenAI-compatible Chat Completions client supporting
+	  lwIP TCP HTTP/1.1 (connect to local TLS proxy scripts/llm_proxy.py or
+	  Ollama gateway) and framed UART/BLE companion proxy transports.
+	  Default off on tight-SRAM MCU boards to preserve firmware size budgets;
+	  enable via AURORA_KCONFIG_OVERLAY (e.g. config/presets/mps2-an500-llm-agent.config).
+
+config FEBRUARY_LLM_MAX_BODY
+	int "Max HTTP JSON body scratch buffer size (bytes)"
+	range 512 8192
+	default 4096 if BOARD_QEMU_AARCH64_VIRT
+	default 2048
+	depends on FEBRUARY_LLM
+
+config FEBRUARY_LLM_TIMEOUT_MS
+	int "External LLM request timeout (ms)"
+	range 500 60000
+	default 10000
+	depends on FEBRUARY_LLM
+
+config FEBRUARY_LLM_FALLBACK
+	bool "Fallback unknown local intents to external LLM / Agent"
+	default y
+	depends on FEBRUARY_LLM
+	help
+	  When ask_assistant() sees IntentType::UnknownCommand from the local
+	  deterministic rule table, escalate to the configured external LLM/Agent.
+
+config FEBRUARY_AGENT
+	bool "System-level high-privilege Agent (capability-gated, audited)"
+	default y if BOARD_QEMU_AARCH64_VIRT
+	default n
+	help
+	  Bounded ReAct tool-calling Agent with tiered AgentCap bitmask,
+	  two-phase confirmation gate for destructive operations (task_kill,
+	  vfs_write, fw_control, sys_reboot), CSpace verification hook, and
+	  AuditEngine integration. Can also run tools offline via direct invoke.
+
+config FEBRUARY_AGENT_MAX_STEPS
+	int "Max ReAct reasoning/tool steps per goal"
+	range 1 12
+	default 6
+	depends on FEBRUARY_AGENT
+
+config FEBRUARY_AGENT_MAX_TOOLS
+	int "Max registered Agent tools"
+	range 4 24
+	default 16
+	depends on FEBRUARY_AGENT
+
+config FEBRUARY_AGENT_AUDIT_DEPTH
+	int "Agent internal audit ring buffer depth"
+	range 4 64
+	default 16
+	depends on FEBRUARY_AGENT
+
+config FEBRUARY_AGENT_REQUIRE_CONFIRM
+	bool "Require explicit confirmation token for destructive tools"
+	default y
+	depends on FEBRUARY_AGENT
+	help
+	  When enabled, destructive tools return NeedsConfirmation with a
+	  one-shot token that the operator approves via `agent approve <token>`.
+
+config FEBRUARY_SHELL_CMD
+	bool "Enable Shell ai / agent commands"
+	default y if FEBRUARY_LLM || FEBRUARY_AGENT
+	default n
+	help
+	  Adds interactive `ai` and `agent` commands to aurorash (apps/shell.cpp).
+
+endmenu
 
 endif # FEBRUARY

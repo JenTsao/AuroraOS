@@ -248,6 +248,16 @@ public:
     uint32_t tx_fail() const { return tx_fail_; }
     bool server_up() const { return server_up_; }
 
+    const char* network_id_for_session(SoftBusSessionId sid) const {
+        for (unsigned i = 0; i < FEBRUARY_SOFTBUS_MAX_SESSIONS; ++i) {
+            if (slots_[i].peer_id != 0 && slots_[i].session_id == sid &&
+                slots_[i].network_id[0] != '\0') {
+                return slots_[i].network_id;
+            }
+        }
+        return nullptr;
+    }
+
 private:
     SoftBus() = default;
     static SoftBus storage_;

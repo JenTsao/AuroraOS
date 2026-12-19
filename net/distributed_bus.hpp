@@ -19,6 +19,10 @@
 class DistributedSoftBus : public auroraos::net::IProtocolHandler {
 public:
     static constexpr uint16_t SOFTBUS_PORT = 8899;
+    static constexpr uint8_t kIntentFlagAuth = 0x01u;
+    static constexpr size_t kIntentMinFrameLen = 31u;
+    static constexpr size_t kIntentAuthTrailerLen = 36u; // seq (u32 BE) + HMAC-SHA256 (32B)
+    static constexpr size_t kIntentMaxSignedFrameLen = 160u;
 
     // 供上层服务（如 February AI 引擎）挂载的二进制意图帧与节点发现回调。
     // 保持函数指针接口，避免 net/ 反向依赖 ai/。
@@ -35,6 +39,7 @@ private:
     void* peer_discovery_user_ = nullptr;
     TxFrameHook tx_hook_ = nullptr;
     void* tx_hook_user_ = nullptr;
+    uint32_t intent_tx_seq_ = 1u;
 
     // ────────────────────────────────────────────────────────
     // 密钥管理 — 支持双槽轮换
@@ -238,6 +243,80 @@ public:
     void reset_security_state() noexcept {
         memset(replay_table_, 0, sizeof(replay_table_));
         memset(rate_buckets_, 0, sizeof(rate_buckets_));
+        intent_tx_seq_ = 1u;
+    }
+
+    void clear_keys() noexcept {
+        memset(key_slots_, 0, sizeof(key_slots_));
+        active_slot_ = 0;
+    }
+
+    // Wrap a raw February 0xFB02 binary intent frame with:
+    //   flags |= kIntentFlagAuth | trailer: seq (4B BE) || HMAC-SHA256(key, frame||seq) (32B)
+    // Returns signed length (>0), or 0 fail-closed if no active key / invalid buffer.
+    size_t sign_intent_frame(const uint8_t* raw, size_t raw_len, uint8_t* out, size_t out_cap,
+                             uint32_t seq) const noexcept {
+        if (!raw || !out || raw_len < kIntentMinFrameLen || raw[0] != 0x02u || raw[1] != 0xFBu) {
+            return 0u;
+        }
+        const KeySlot& slot = key_slots_[active_slot_];
+        if (!slot.valid) {
+            return 0u;
+        }
+        const size_t total = raw_len + kIntentAuthTrailerLen;
+        if (out_cap < total || total > kIntentMaxSignedFrameLen) {
+            return 0u;
+        }
+        if (out != raw) {
+            memcpy(out, raw, raw_len);
+        }
+        out[3] = static_cast<uint8_t>(out[3] | kIntentFlagAuth);
+        out[raw_len + 0u] = static_cast<uint8_t>((seq >> 24) & 0xFFu);
+        out[raw_len + 1u] = static_cast<uint8_t>((seq >> 16) & 0xFFu);
+        out[raw_len + 2u] = static_cast<uint8_t>((seq >> 8) & 0xFFu);
+        out[raw_len + 3u] = static_cast<uint8_t>(seq & 0xFFu);
+
+        HmacSha256 ctx;
+        ctx.init(slot.key, 32u);
+        ctx.update(out, raw_len + 4u);
+        ctx.finish(out + raw_len + 4u);
+        return total;
+    }
+
+    [[nodiscard]] bool verify_intent_frame(const uint8_t* data, size_t len, size_t* out_raw_len,
+                                           uint32_t* out_seq, uint32_t* out_peer_id) const noexcept {
+        if (!data || len < kIntentMinFrameLen + kIntentAuthTrailerLen || len > kIntentMaxSignedFrameLen) {
+            return false;
+        }
+        if (data[0] != 0x02u || data[1] != 0xFBu || (data[3] & kIntentFlagAuth) == 0u) {
+            return false;
+        }
+        const KeySlot& slot = key_slots_[active_slot_];
+        if (!slot.valid) {
+            return false;
+        }
+        const size_t raw_len = len - kIntentAuthTrailerLen;
+        uint8_t expected[32]{};
+        HmacSha256 ctx;
+        ctx.init(slot.key, 32u);
+        ctx.update(data, raw_len + 4u);
+        ctx.finish(expected);
+        if (!HmacSha256::constant_time_eq(expected, data + raw_len + 4u, 32u)) {
+            return false;
+        }
+        const uint32_t seq = (static_cast<uint32_t>(data[raw_len + 0u]) << 24) |
+                             (static_cast<uint32_t>(data[raw_len + 1u]) << 16) |
+                             (static_cast<uint32_t>(data[raw_len + 2u]) << 8) |
+                             static_cast<uint32_t>(data[raw_len + 3u]);
+        // Trailing 4 bytes of unsigned February v1 intent frame hold sender peer_id (little-endian).
+        const uint32_t peer_id = static_cast<uint32_t>(data[raw_len - 4u]) |
+                                 (static_cast<uint32_t>(data[raw_len - 3u]) << 8) |
+                                 (static_cast<uint32_t>(data[raw_len - 2u]) << 16) |
+                                 (static_cast<uint32_t>(data[raw_len - 1u]) << 24);
+        if (out_raw_len) *out_raw_len = raw_len;
+        if (out_seq) *out_seq = seq;
+        if (out_peer_id) *out_peer_id = peer_id;
+        return true;
     }
 
     void set_intent_frame_handler(IntentFrameHandler fn, void* user = nullptr) noexcept {
@@ -265,28 +344,111 @@ public:
             Metrics::inc_net_drop();
             return false;
         }
+        // Fail-closed: require valid HMAC-SHA256 auth trailer + monotonic anti-replay seq.
+        size_t raw_len = 0u;
+        uint32_t seq = 0u;
+        uint32_t peer_id = 0u;
+        if (!verify_intent_frame(payload, payload_len, &raw_len, &seq, &peer_id)) {
+            Metrics::inc_net_drop();
+            return false;
+        }
+        char replay_key[16]{};
+        static const char kHex[] = "0123456789abcdef";
+        replay_key[0] = 'i';
+        replay_key[1] = ':';
+        for (int i = 0; i < 8; ++i) {
+            replay_key[2 + i] = kHex[(peer_id >> ((7 - i) * 4)) & 0xFu];
+        }
+        replay_key[10] = '\0';
+        if (!check_and_update_seq(replay_key, seq, now_tick)) {
+            Metrics::inc_net_drop();
+            return false;
+        }
         if (intent_frame_handler_) {
-            intent_frame_handler_(1, payload, payload_len, intent_frame_user_);
+            intent_frame_handler_(1, payload, raw_len, intent_frame_user_);
         }
         return true;
     }
 
-    int send_raw_frame(const void* data, size_t len) noexcept {
-        if (!data || len == 0) {
+    static bool parse_ipv4_be(const char* ip_str, uint32_t* out_be) noexcept {
+        if (!ip_str || !out_be) {
+            return false;
+        }
+        uint8_t octets[4]{};
+        int part = 0;
+        const char* p = ip_str;
+        while (part < 4) {
+            if (*p < '0' || *p > '9') {
+                return false;
+            }
+            unsigned v = 0u;
+            int digits = 0;
+            while (*p >= '0' && *p <= '9') {
+                v = v * 10u + static_cast<unsigned>(*p - '0');
+                if (v > 255u || ++digits > 3) {
+                    return false;
+                }
+                ++p;
+            }
+            octets[part++] = static_cast<uint8_t>(v);
+            if (part < 4) {
+                if (*p != '.') {
+                    return false;
+                }
+                ++p;
+            }
+        }
+        if (*p != '\0') {
+            return false;
+        }
+        const uint32_t host_order = (static_cast<uint32_t>(octets[0]) << 24) |
+                                    (static_cast<uint32_t>(octets[1]) << 16) |
+                                    (static_cast<uint32_t>(octets[2]) << 8) |
+                                    static_cast<uint32_t>(octets[3]);
+        *out_be = htonl(host_order);
+        return true;
+    }
+
+    int send_raw_frame_to(const char* dest_ip, const void* data, size_t len) noexcept {
+        if (!data || len == 0u) {
             return -1;
         }
+        const uint8_t* raw = static_cast<const uint8_t*>(data);
+        uint8_t signed_buf[kIntentMaxSignedFrameLen]{};
+        const void* tx_ptr = data;
+        size_t tx_len = len;
+        // Automatically sign outbound February 0xFB02 intent frames; fail closed if unprovisioned.
+        if (len >= 4u && raw[0] == 0x02u && raw[1] == 0xFBu && (raw[3] & kIntentFlagAuth) == 0u) {
+            const uint32_t seq = (intent_tx_seq_ == 0u) ? 1u : intent_tx_seq_;
+            const size_t slen = sign_intent_frame(raw, len, signed_buf, sizeof(signed_buf), seq);
+            if (slen == 0u) {
+                return -1;
+            }
+            intent_tx_seq_ = (seq == 0xFFFFFFFFu) ? 1u : (seq + 1u);
+            tx_ptr = signed_buf;
+            tx_len = slen;
+        }
         if (tx_hook_) {
-            return tx_hook_(data, len, tx_hook_user_);
+            return tx_hook_(tx_ptr, tx_len, tx_hook_user_);
         }
         if (udp_socket_ < 0) {
             return -1;
         }
-        struct sockaddr_in broadcast_addr{};
-        broadcast_addr.sin_family = AF_INET;
-        broadcast_addr.sin_port = htons(SOFTBUS_PORT);
-        broadcast_addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-        return auroraos::net::net_sendto(udp_socket_, data, len, 0,
-                                         reinterpret_cast<struct sockaddr*>(&broadcast_addr), sizeof(broadcast_addr));
+        struct sockaddr_in dst_addr{};
+        dst_addr.sin_family = AF_INET;
+        dst_addr.sin_port = htons(SOFTBUS_PORT);
+        uint32_t ip_be = 0u;
+        if (dest_ip && dest_ip[0] && parse_ipv4_be(dest_ip, &ip_be)) {
+            dst_addr.sin_addr.s_addr = ip_be;
+        } else {
+            dst_addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+        }
+        return auroraos::net::net_sendto(udp_socket_, tx_ptr, tx_len, 0,
+                                         reinterpret_cast<struct sockaddr*>(&dst_addr), sizeof(dst_addr));
+    }
+
+    int send_raw_frame(const void* data, size_t len) noexcept {
+        return send_raw_frame_to(nullptr, data, len);
     }
 
     static void format_u8_dec(char*& p, char* end, uint8_t v) noexcept {

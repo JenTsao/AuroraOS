@@ -20,6 +20,16 @@
 #ifdef CONFIG_NETWORKING
 #include "../net/firewall/rule_parser.hpp"
 #endif
+#if defined(CONFIG_FEBRUARY_SHELL_CMD)
+#include "../ai/february/agent_shell.hpp"
+#if defined(CONFIG_FEBRUARY_AGENT)
+#include "../ai/february/agent_system_tools.hpp"
+#include "../ai/february/firmware_bridge.hpp"
+#endif
+#if defined(CONFIG_FEBRUARY_LLM) && defined(CONFIG_NETWORKING)
+#include "../ai/february/llm_transport_socket.hpp"
+#endif
+#endif
 
 extern "C" void uart_puts(const char*); // 供 OPENFAIL 等错误路径直写串口
 
@@ -69,6 +79,78 @@ static void print_int(int stdout_fd, uint32_t val) {
     buf[i] = '\0';
     (void)write(stdout_fd, buf, i);
 }
+
+#if defined(CONFIG_FEBRUARY_SHELL_CMD)
+static bool s_february_shell_agent_ready = false;
+
+static void ensure_february_shell_agent() {
+    if (s_february_shell_agent_ready) {
+        return;
+    }
+    s_february_shell_agent_ready = true;
+#if defined(CONFIG_FEBRUARY_LLM) && defined(CONFIG_NETWORKING)
+    aurora::february::LlmClient::instance().bind_transport(
+        aurora::february::SocketLlmTransport::instance().ops());
+#endif
+#if defined(CONFIG_FEBRUARY_AGENT)
+    aurora::february::AgentSystemBindings b{};
+    b.uptime_ms_fn = [](void*) -> uint32_t {
+        return TimerManager::instance().get_current_tick();
+    };
+    b.bound_app = aurora::february::FirmwareBridge::instance().bound_app();
+#if defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_6M__)
+    b.reboot_fn = [](void*) -> bool {
+        volatile uint32_t* aircr = reinterpret_cast<uint32_t*>(0xE000ED0C);
+        *aircr = (0x05FA0000u | (1u << 2));
+        while (true) {}
+        return true;
+    };
+#endif
+#if defined(CONFIG_NETWORKING)
+    b.fw_control_fn = [](const char* action, const char* args_json,
+                         char* out, size_t cap, void*) -> bool {
+        auto& fw = FirewallEngine::instance();
+        if (aurora::february::equals_ci(action, "enable")) {
+            fw.enable(true);
+            aurora::february::copy_cstr(out, cap, "firewall enabled");
+            return true;
+        }
+        if (aurora::february::equals_ci(action, "disable")) {
+            fw.enable(false);
+            aurora::february::copy_cstr(out, cap, "firewall disabled");
+            return true;
+        }
+        if (aurora::february::equals_ci(action, "delete")) {
+            int32_t idx = -1;
+            if (!aurora::february::json_get_i32(args_json, "index", idx)) {
+                aurora::february::copy_cstr(out, cap, "missing index");
+                return false;
+            }
+            const bool ok = fw.get_rule_table().delete_rule(static_cast<int>(idx));
+            aurora::february::copy_cstr(out, cap, ok ? "rule deleted" : "delete failed");
+            return ok;
+        }
+        if (aurora::february::equals_ci(action, "list")) {
+            const FwRule* rules = fw.get_rule_table().get_rules();
+            unsigned active = 0;
+            for (int i = 0; i < RuleTable::MAX_RULES; ++i) {
+                if (rules[i].enabled) ++active;
+            }
+            aurora::february::JsonWriter w(out, cap);
+            w.begin_obj();
+            w.key("enabled"); w.boolean(fw.is_enabled());
+            w.key("active_rules"); w.u32(active);
+            w.end_obj();
+            return w.ok();
+        }
+        aurora::february::copy_cstr(out, cap, "unsupported fw action");
+        return false;
+    };
+#endif
+    aurora::february::register_aurora_system_tools(b);
+#endif
+}
+#endif
 
 void Shell::execute_command(const char* raw_cmd) {
     int stdout_fd = open("/dev/uart0", 0);
@@ -167,7 +249,27 @@ void Shell::execute_command(const char* raw_cmd) {
         print("  display   - Select display backend (display oled|gpu)\r\n");
 #endif
         print("  lua       - Execute a Lua script (e.g. lua /tmp/test.lua)\r\n");
+#if defined(CONFIG_FEBRUARY_SHELL_CMD)
+        print("  ai        - February AI assistant / external LLM (ai help)\r\n");
+        print("  agent     - Privileged system Agent CLI (agent help)\r\n");
+#endif
     }
+#if defined(CONFIG_FEBRUARY_SHELL_CMD)
+    else if (strings_equal(argv[0], "ai") || strings_equal(argv[0], "agent")) {
+        ensure_february_shell_agent();
+        const uint32_t now_ms = TimerManager::instance().get_current_tick();
+        (void)aurora::february::handle_agent_shell_command(
+            raw_cmd, now_ms,
+            [](const char* text, void* u) {
+                if (!text) return;
+                int fd = *static_cast<int*>(u);
+                int len = 0;
+                while (text[len]) ++len;
+                (void)write(fd, text, len);
+            },
+            &stdout_fd);
+    }
+#endif
 #ifdef CONFIG_NETWORKING
     else if (strings_equal(argv[0], "fw")) {
         RuleParser::parse_command(raw_cmd);

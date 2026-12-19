@@ -220,6 +220,7 @@ set(TEST_SOURCES
     unit/test_february_phase22.cpp
     unit/test_february_reliability.cpp
     unit/test_february_softbus.cpp
+    unit/test_february_llm_agent.cpp
     unit/test_memory_tiers.cpp
     unit/test_sensor_aggregator.cpp
     unit/test_camera_driver.cpp
