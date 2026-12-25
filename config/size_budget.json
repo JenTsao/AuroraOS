@@ -11,7 +11,7 @@
     "nucleo_l031k6": {
       "flash_bytes": 65536,
       "ram_bytes": 8192,
-      "text": 16384,
+      "text": 20480,
       "data": 1024,
       "bss": 6144
     },
