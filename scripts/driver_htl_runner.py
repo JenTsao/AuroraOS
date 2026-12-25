@@ -80,11 +80,102 @@ def build_qemu_cmd(args, port):
 
 
 def drain_prompt(child, timeout=5):
-    """Wait for prompt and drain trailing output."""
+    """Wait for prompt and drain trailing output.
+
+    A TimeoutError simply means there was no trailing prompt output to drain
+    within `timeout` (normal when output already ended).  Fatal pipe/socket
+    errors such as EOFError or OSError must NOT be swallowed silently: they
+    propagate to the caller's iteration error handler and fail the run.
+    """
     try:
         child.expect(r"aurora> ", timeout=timeout)
-    except Exception:
+    except TimeoutError:
         pass
+
+
+GUEST_ERROR_KEYWORDS = ("unhandled", "invalid")
+
+
+def find_guest_error_lines(log_content):
+    """Return non-empty log lines indicating QEMU guest_errors (pure function)."""
+    return [
+        line for line in log_content.splitlines()
+        if line.strip() and any(k in line.lower() for k in GUEST_ERROR_KEYWORDS)
+    ]
+
+
+def evaluate_guest_errors(log_content, allow_guest_errors=False):
+    """Return (ok: bool, detail: str) for QEMU guest_errors content (pure function)."""
+    lines = find_guest_error_lines(log_content)
+    if not lines:
+        return True, "no guest_errors keywords found"
+    detail = f"{len(lines)} guest error line(s) detected: " + " | ".join(lines[:5])
+    if allow_guest_errors:
+        return True, "allowed via --allow-guest-errors: " + detail
+    return False, detail
+
+
+def _self_test():
+    """Offline self-tests (pure strings + stub objects, never launches QEMU)."""
+    failures = 0
+    total = 0
+
+    def check(name, cond, detail=""):
+        nonlocal failures, total
+        total += 1
+        if not cond:
+            failures += 1
+            print(f"FAIL [{name}] {detail}")
+
+    ok, _ = evaluate_guest_errors("")
+    check("empty guest log ok", ok)
+    # Only flag lines carrying unhandled/invalid keywords ('guest_errors' alone is a benign header)
+    ok_header, _ = evaluate_guest_errors("[INFO] guest_errors tracing enabled\n")
+    check("benign log header ok", ok_header)
+    ok_unhandled, _ = evaluate_guest_errors("Unhandled MMIO write to 0x40000000\n")
+    check("unhandled line fails by default", not ok_unhandled)
+    ok_invalid, detail = evaluate_guest_errors("Invalid read at addr 0x1234, size 4\n")
+    check("invalid line fails by default", not ok_invalid and "Invalid read" in detail, detail)
+    ok_allow, _ = evaluate_guest_errors("Invalid read at addr 0x1234\n", allow_guest_errors=True)
+    check("--allow-guest-errors overrides failure", ok_allow)
+
+    class _ChildOk:
+        def expect(self, pattern, timeout=5):
+            return None
+
+    class _ChildTimeout:
+        def expect(self, pattern, timeout=5):
+            raise TimeoutError("no more output")
+
+    class _ChildEOF:
+        def expect(self, pattern, timeout=5):
+            raise EOFError("remote closed socket")
+
+    class _ChildReset:
+        def expect(self, pattern, timeout=5):
+            raise ConnectionResetError("connection reset")
+
+    try:
+        drain_prompt(_ChildOk(), timeout=0.01)
+        drain_prompt(_ChildTimeout(), timeout=0.01)
+        drained_ok = True
+    except Exception:
+        drained_ok = False
+    check("drain_prompt handles normal and TimeoutError", drained_ok)
+
+    for label, child in (("EOFError", _ChildEOF()), ("OSError", _ChildReset())):
+        propagated = False
+        try:
+            drain_prompt(child, timeout=0.01)
+        except (EOFError, OSError):
+            propagated = True
+        check(f"drain_prompt propagates {label}", propagated)
+
+    if failures:
+        print(f"self-test FAILED ({failures}/{total})")
+        return 1
+    print(f"self-test OK ({total} cases)")
+    return 0
 
 
 def run_driver_htl():
@@ -98,7 +189,14 @@ def run_driver_htl():
     ap.add_argument("--qemu-log", default="qemu_driver_htl.log", help="Path for QEMU guest error log")
     ap.add_argument("--skip-selftest", action="store_true", help="Skip kernel selftest")
     ap.add_argument("--iterations", type=int, default=1, help="Number of test iterations")
+    ap.add_argument("--allow-guest-errors", action="store_true",
+                    help="Downgrade QEMU guest_errors (unhandled/invalid accesses) to warnings")
+    ap.add_argument("--self-test", action="store_true",
+                    help="Run offline self-tests (no QEMU boot) and exit")
     args = ap.parse_args()
+
+    if args.self_test:
+        sys.exit(_self_test())
 
     failures = []
     print(f"[Driver-HTL] Starting Driver Hardware Test Loop ({args.machine}, {args.iterations} iteration(s))...")
@@ -168,8 +266,8 @@ def run_driver_htl():
             child.expect(r"aurora> ", timeout=5)
             print("[Driver-HTL] [PASS] Watchdog periodic petting stable.")
 
-        except (TimeoutError, EOFError) as e:
-            print(f"\n[Driver-HTL] ERROR: Timeout/EOF in iteration {iteration}: {e}")
+        except (TimeoutError, EOFError, OSError) as e:
+            print(f"\n[Driver-HTL] ERROR: Timeout/EOF/IO error in iteration {iteration}: {e}")
             failures.append(f"timeout_iter_{iteration}")
         finally:
             child.close()
@@ -183,13 +281,23 @@ def run_driver_htl():
         # Inspect QEMU guest error log for unexpected hardware traps
         if args.qemu_log:
             try:
-                with open(args.qemu_log, "r") as f:
+                with open(args.qemu_log, "r", encoding="utf-8", errors="replace") as f:
                     log_content = f.read()
-                    if "unhandled" in log_content.lower() or "invalid" in log_content.lower():
-                        print(f"\n[Driver-HTL] WARNING: Guest errors detected in {args.qemu_log}:")
-                        print("\n".join(log_content.splitlines()[-20:]))
-            except Exception:
-                pass
+            except FileNotFoundError:
+                log_content = ""
+            except OSError as exc:
+                print(f"::error::[Driver-HTL] Cannot read QEMU guest log {args.qemu_log}: {exc}")
+                failures.append(f"guest_log_read_error_iter_{iteration}")
+                log_content = None
+
+            if log_content is not None:
+                ok, detail = evaluate_guest_errors(log_content, args.allow_guest_errors)
+                if not ok:
+                    print(f"\n::error::[Driver-HTL] Guest errors detected in {args.qemu_log}: {detail}")
+                    print("\n".join(log_content.splitlines()[-20:]))
+                    failures.append(f"guest_errors_iter_{iteration}")
+                elif find_guest_error_lines(log_content):
+                    print(f"\n[Driver-HTL] WARNING: {detail}")
 
         if failures:
             break

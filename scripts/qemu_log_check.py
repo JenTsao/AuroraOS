@@ -29,15 +29,30 @@ Two input modes
 
 Capture mode uses a TCP serial socket (``-serial tcp:...,server``) so the same
 script works on Linux CI and on a Windows/macOS developer machine.
+
+Strictness options
+------------------
+``--ordered`` enforces that CHECK-SUCC strings appear in the same order as their
+profile entries. It is opt-in because several historical profiles list a SEND's
+shell output before boot-log lines that precede the shell in real boot order.
+
+``--strict-send`` fails the run if a SEND command does not produce a fresh shell
+prompt within its timeout. By default such a timeout is reported as a warning and
+assertions still run against the transcript (compatibility with long-running
+commands). Failing to reach the initial boot prompt at all, or an empty serial
+transcript on capture failure, always exits non-zero.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -126,8 +141,8 @@ class SerialCapture:
                 pass
 
 
-def capture(args: argparse.Namespace, expectations: list[Expectation]) -> tuple[str, bool]:
-    """Boot QEMU, run SEND commands, return (transcript, reached_prompt)."""
+def capture(args: argparse.Namespace, expectations: list[Expectation]) -> tuple[str, bool, list[str]]:
+    """Boot QEMU, run SEND commands, return (transcript, reached_prompt, send_errors)."""
     cmd = [args.qemu, "-M", args.machine]
     if args.cpu:
         cmd += ["-cpu", args.cpu]
@@ -144,14 +159,19 @@ def capture(args: argparse.Namespace, expectations: list[Expectation]) -> tuple[
     print("[QEMU] " + " ".join(cmd))
     process = subprocess.Popen(cmd)
     serial = SerialCapture(args.port)
+    send_errors: list[str] = []
     try:
         if not serial.connect():
-            print("[QEMU] serial connection failed", file=sys.stderr)
-            return "", False
+            reason = f"serial connection to 127.0.0.1:{args.port} failed (QEMU exited or never opened port)"
+            send_errors.append(reason)
+            print("[QEMU] " + reason, file=sys.stderr)
+            return "", False, send_errors
         reached_prompt = serial.wait_for(PROMPT, args.boot_timeout)
         if not reached_prompt:
-            print(f"[QEMU] shell prompt not reached within {args.boot_timeout:g}s")
-            return serial.transcript, False
+            reason = f"shell prompt {PROMPT!r} not reached within {args.boot_timeout:g}s"
+            send_errors.append(reason)
+            print(f"[QEMU] {reason}")
+            return serial.transcript, False, send_errors
 
         for entry in expectations:
             if entry.kind != "SEND":
@@ -159,9 +179,11 @@ def capture(args: argparse.Namespace, expectations: list[Expectation]) -> tuple[
             timeout = args.selftest_timeout if entry.text == "selftest" else args.cmd_timeout
             serial.send(entry.text)
             if not serial.wait_for(PROMPT, timeout):
-                print(f"[QEMU] no prompt after command: {entry.text!r}")
+                reason = f"SEND command {entry.text!r} timed out after {timeout:g}s waiting for shell prompt"
+                send_errors.append(reason)
+                print(f"[QEMU] SEND TIMEOUT: {reason}", file=sys.stderr)
                 break
-        return serial.transcript, True
+        return serial.transcript, True, send_errors
     finally:
         serial.close()
         process.terminate()
@@ -171,25 +193,50 @@ def capture(args: argparse.Namespace, expectations: list[Expectation]) -> tuple[
             process.kill()
 
 
-def check_expectations(log: str, expectations: list[Expectation], target: str) -> int:
+def capture_failure_reason(reached_prompt: bool, transcript: str,
+                           send_errors: list[str], strict_send: bool) -> str | None:
+    """Return a failure message (for non-zero exit) or None if capture is acceptable."""
+    if not reached_prompt:
+        detail = f" ({send_errors[0]})" if send_errors else ""
+        return f"QEMU capture failed before the shell prompt was reached{detail}"
+    if not transcript.strip():
+        return "QEMU capture produced an empty serial transcript"
+    if strict_send and send_errors:
+        return "strict-send failure(s): " + "; ".join(send_errors)
+    return None
+
+
+def check_expectations(log: str, expectations: list[Expectation], target: str,
+                       ordered: bool = False) -> int:
     lines = log.splitlines()
     failures = 0
     passes = 0
+    cursor = 0  # only used when ordered=True
 
-    print(f"\nQEMU serial assertions for {target}")
+    print(f"\nQEMU serial assertions for {target} (ordered={ordered})")
     print(f"  transcript: {len(log)} chars, {len(lines)} lines")
 
     for entry in expectations:
         if entry.kind == "SEND":
             continue
         if entry.kind == "CHECK-SUCC":
-            if entry.text in log:
+            if ordered:
+                pos = log.find(entry.text, cursor)
+                found = pos != -1
+                if found:
+                    cursor = pos + len(entry.text)
+            else:
+                found = entry.text in log
+            if found:
                 print(f"[PASS] CHECK-SUCC  {entry.text}")
                 passes += 1
             else:
                 failures += 1
                 print(f"[FAIL] CHECK-SUCC  {entry.text}")
-                print(f"       expected: must appear in serial output")
+                if ordered and entry.text in log:
+                    print("       expected: must appear after previous CHECK-SUCC (order mismatch)")
+                else:
+                    print(f"       expected: must appear in serial output")
                 print(f"       captured: no matching line ({len(lines)} lines captured)")
                 _print_tail(lines)
         else:  # CHECK-FAIL
@@ -218,11 +265,84 @@ def _print_tail(lines: list[str], count: int = 60) -> None:
         print(f"         | {line}")
 
 
+def _self_test() -> int:
+    failures = 0
+    total = 0
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal failures, total
+        total += 1
+        if not cond:
+            failures += 1
+            print(f"FAIL [{name}] {detail}")
+
+    def run_main(argv: list[str]) -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = main(argv)
+        return rc, buf.getvalue()
+
+    exp_ab = [
+        Expectation("CHECK-SUCC", "AAA", 1),
+        Expectation("CHECK-SUCC", "BBB", 2),
+    ]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc_fwd_ord = check_expectations("AAA ... BBB\n", exp_ab, "t", ordered=True)
+        rc_rev_ord = check_expectations("BBB ... AAA\n", exp_ab, "t", ordered=True)
+        rc_rev_default = check_expectations("BBB ... AAA\n", exp_ab, "t")
+        rc_missing = check_expectations("BBB ...\n", exp_ab, "t")
+        rc_fail_hit = check_expectations("AAA BBB panic\n", exp_ab + [Expectation("CHECK-FAIL", "panic", 3)], "t")
+
+    check("ordered in-order passes", rc_fwd_ord == 0)
+    check("ordered out-of-order fails", rc_rev_ord == 1)
+    check("default unordered tolerates order", rc_rev_default == 0)
+    check("missing CHECK-SUCC fails", rc_missing == 1)
+    check("CHECK-FAIL hit fails", rc_fail_hit == 1)
+
+    check("no boot prompt always fails",
+          capture_failure_reason(False, "some boot output", ["no prompt"], False) is not None)
+    check("empty transcript fails",
+          capture_failure_reason(True, "", [], False) is not None)
+    check("send timeout non-strict warns only",
+          capture_failure_reason(True, "boot ok", ["SEND timeout"], False) is None)
+    check("send timeout with --strict-send fails",
+          capture_failure_reason(True, "boot ok", ["SEND timeout"], True) is not None)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        (d / "demo.txt").write_text(
+            "CHECK-SUCC: BBB\nSEND: selftest\nCHECK-SUCC: CCC\nCHECK-FAIL: panic\n",
+            encoding="utf-8",
+        )
+        log_file = d / "boot.log"
+        log_file.write_text("CCC ... BBB\n", encoding="utf-8")
+        rc, _ = run_main(["--target", "demo", "--expect-dir", str(d), "--log", str(log_file)])
+        check("CLI --log mode passes valid profile", rc == 0, f"rc={rc}")
+        rc, _ = run_main(["--target", "demo", "--expect-dir", str(d), "--log", str(log_file), "--ordered"])
+        check("CLI --ordered rejects out-of-order log", rc == 1, f"rc={rc}")
+
+        bad = d / "bad.txt"
+        bad.write_text("UNKNOWN: foo\n", encoding="utf-8")
+        rejected = False
+        try:
+            parse_expectations(bad)
+        except ValueError:
+            rejected = True
+        check("invalid directive rejected", rejected)
+
+    if failures:
+        print(f"self-test FAILED ({failures}/{total})")
+        return 1
+    print(f"self-test OK ({total} cases)")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--target", required=True, help="Expectation profile name, e.g. lm3s6965-qb")
+    parser.add_argument("--target", required=False, help="Expectation profile name, e.g. lm3s6965-qb")
     parser.add_argument("--expect-dir", default=None, help="Directory with <target>.txt profiles")
     parser.add_argument("--log", default=None, help="Check an existing transcript (no QEMU boot)")
     parser.add_argument("--out", default=None, help="Write the captured transcript here")
@@ -235,6 +355,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--boot-timeout", type=float, default=30.0)
     parser.add_argument("--cmd-timeout", type=float, default=10.0)
     parser.add_argument("--selftest-timeout", type=float, default=90.0)
+    parser.add_argument("--ordered", action="store_true",
+                        help="Require CHECK-SUCC strings to appear in profile order in the log")
+    parser.add_argument("--strict-send", action="store_true",
+                        help="Fail if a SEND command does not return a shell prompt before timeout")
+    parser.add_argument("--self-test", action="store_true",
+                        help="Run built-in self-tests (no QEMU needed) and exit")
     parser.add_argument(
         "--qemu-arg",
         action="append",
@@ -243,6 +369,10 @@ def main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.self_test:
+        return _self_test()
+    if not args.target:
+        parser.error("--target is required (or use --self-test)")
     if not args.log and not args.elf:
         parser.error("either --log or --elf is required")
 
@@ -265,14 +395,18 @@ def main(argv: list[str]) -> int:
             return 2
         log = log_path.read_text(encoding="utf-8", errors="replace")
     else:
-        log, reached_prompt = capture(args, expectations)
+        log, reached_prompt, send_errors = capture(args, expectations)
         if args.out:
             with Path(args.out).open("w", encoding="utf-8", newline="") as handle:
                 handle.write(log)
-        if not reached_prompt:
-            print("[QEMU] WARNING: capture ended before the shell prompt", file=sys.stderr)
+        if send_errors:
+            print(f"[QEMU] SEND/capture diagnostics: {'; '.join(send_errors)}", file=sys.stderr)
+        failure = capture_failure_reason(reached_prompt, log, send_errors, args.strict_send)
+        if failure:
+            print(f"::error::{failure}", file=sys.stderr)
+            return 1
 
-    return check_expectations(log, expectations, args.target)
+    return check_expectations(log, expectations, args.target, ordered=args.ordered)
 
 
 if __name__ == "__main__":

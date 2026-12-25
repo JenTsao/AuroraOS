@@ -3,6 +3,8 @@
 #include "../../kernel/mm/memory.hpp"
 #include "../../vfs/vfs.hpp"
 #include "../../vfs/ramfs.hpp"
+#include <cstdio>
+#include <cstring>
 
 using namespace aurora;
 using namespace aurora::watch;
@@ -48,21 +50,89 @@ protected:
 };
 
 TEST_F(DynamicWatchFaceTest, LoadsAndCreatesLuaUI) {
-    DynamicWatchFaceScreen screen("/lfs/test_wf.lua");
+    // Host 构建下 MiniProgramEngine::load_app_from_file 走 CRT open（kernel/core/posix.cpp 的
+    // VFS open 被 #ifndef AURORA_HOST_TEST 排除），不读 VFS RAMFS，因此写入真实临时宿主文件以触达成功路径。
+    const char* const host_script_path = "./dynamic_wf_loads_test.lua";
+    struct TempFileGuard {
+        const char* path;
+        ~TempFileGuard() { std::remove(path); }
+    } cleanup{host_script_path};
 
-    // on_create will load the Lua script, run create_ui(), and add the returned ViewGroup as a child.
-    screen.on_create();
+    const char* const script =
+        "function create_ui()\n"
+        "    local vg = aurora.ui.ViewGroup(0, 0, 192, 490)\n"
+        "    local tv = aurora.ui.TextView(20, 100, \"Lua Time\", 65535, 0, 4)\n"
+        "    vg:add_child(tv)\n"
+        "    return vg\n"
+        "end\n";
+    FILE* f = std::fopen(host_script_path, "wb");
+    ASSERT_NE(f, nullptr);
+    const size_t script_len = std::strlen(script);
+    ASSERT_EQ(std::fwrite(script, 1, script_len, f), script_len);
+    ASSERT_EQ(std::fclose(f), 0);
 
-    // The screen itself is a ViewGroup. If the Lua script successfully returned a ViewGroup,
-    // it will be added, but ViewGroup has no getter. We just ensure it doesn't crash.
-    screen.on_show();
+    {
+        DynamicWatchFaceScreen screen(host_script_path);
+        ASSERT_EQ(screen.get_child_count(), 0);
+        screen.on_create();
+
+        // create_ui() 返回的 ViewGroup(0, 0, 192, 490) 被挂载为 Screen 的唯一子视图。
+        ASSERT_EQ(screen.get_child_count(), 1);
+        UI::View* const root = screen.get_child(0);
+        ASSERT_NE(root, nullptr);
+        EXPECT_EQ(root->get_x(), 0);
+        EXPECT_EQ(root->get_y(), 0);
+        EXPECT_EQ(root->get_width(), 192u);
+        EXPECT_EQ(root->get_height(), 490u);
+
+        // Lua 脚本内部 vg:add_child(tv) 的子视图也必须真实存在于挂载的 ViewGroup 中。
+        auto* const root_vg = static_cast<UI::ViewGroup*>(root);
+        ASSERT_EQ(root_vg->get_child_count(), 1);
+        EXPECT_NE(root_vg->get_child(0), nullptr);
+
+        // on_show() 安全执行，不重复挂载或丢失子视图。
+        screen.on_show();
+        EXPECT_EQ(screen.get_child_count(), 1);
+        EXPECT_EQ(screen.get_child(0), root);
+    }
 }
 
 TEST_F(DynamicWatchFaceTest, FailsGracefullyOnInvalidFile) {
-    DynamicWatchFaceScreen screen("/lfs/non_existent.lua");
+    const size_t free_before = KernelHeap::instance().get_free_memory();
+    {
+        DynamicWatchFaceScreen screen("/lfs/non_existent.lua");
 
-    // Shouldn't crash
-    screen.on_create();
+        screen.on_create();
+        // 文件不存在时 load_app_from_file 返回 false：不得挂载任何子视图或伪造成功状态。
+        EXPECT_EQ(screen.get_child_count(), 0);
+        EXPECT_EQ(screen.get_child(0), nullptr);
+
+        screen.on_show();
+        EXPECT_EQ(screen.get_child_count(), 0);
+    }
+    // 失败路径的 Lua VM 资源随 Screen 析构释放，不得泄漏内核堆。
+    EXPECT_EQ(KernelHeap::instance().get_free_memory(), free_before);
+
+    // 文件存在但 Lua 语法损坏：load_app_from_file 的 luaL_loadbuffer 失败同样不得挂载视图。
+    const char* const bad_syntax_path = "./dynamic_wf_bad_syntax_test.lua";
+    struct TempFileGuard {
+        const char* path;
+        ~TempFileGuard() { std::remove(path); }
+    } cleanup{bad_syntax_path};
+    const char* const bad_script = "function create_ui( return aurora.ui.ViewGroup(";
+    FILE* f = std::fopen(bad_syntax_path, "wb");
+    ASSERT_NE(f, nullptr);
+    ASSERT_EQ(std::fwrite(bad_script, 1, std::strlen(bad_script), f), std::strlen(bad_script));
+    ASSERT_EQ(std::fclose(f), 0);
+
+    {
+        DynamicWatchFaceScreen screen(bad_syntax_path);
+        screen.on_create();
+        EXPECT_EQ(screen.get_child_count(), 0);
+        screen.on_show();
+        EXPECT_EQ(screen.get_child_count(), 0);
+    }
+    EXPECT_EQ(KernelHeap::instance().get_free_memory(), free_before);
 }
 
 // ========================================================

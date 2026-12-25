@@ -39,6 +39,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   # ═══════════════════════════════════════════════════════════════════
   # Stage 1: Driver Host Tests with Sanitizers (ASAN + UBSAN)
@@ -46,6 +49,7 @@ jobs:
   driver-host-sanitizers:
     name: Driver Host Tests (ASAN + UBSAN)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,7 +79,19 @@ jobs:
         run: |
           ctest --test-dir build_driver_san \
             --output-on-failure \
-            --timeout 60
+            --timeout 60 \
+            --output-junit junit.xml
+
+      - name: Upload JUnit results and CTest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-driver-host-sanitizers
+          path: |
+            build_driver_san/junit.xml
+            build_driver_san/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+          retention-days: 30
 
   # ═══════════════════════════════════════════════════════════════════
   # Stage 2: Driver Concurrency & Race Condition Detection (TSAN)
@@ -83,6 +99,7 @@ jobs:
   driver-concurrency-tsan:
     name: Driver Concurrency & Race Tests (TSAN)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,7 +129,19 @@ jobs:
           setarch $(uname -m) -R ctest --test-dir build_driver_tsan \
             -R "Touch|Gt316|Sensor|Race" \
             --output-on-failure \
-            --timeout 60
+            --timeout 60 \
+            --output-junit junit.xml
+
+      - name: Upload JUnit results and CTest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-driver-concurrency-tsan
+          path: |
+            build_driver_tsan/junit.xml
+            build_driver_tsan/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+          retention-days: 30
 
   # ═══════════════════════════════════════════════════════════════════
   # Stage 3: Target Hardware-in-the-Loop Emulation (ARM Cortex-M3 QEMU)
@@ -120,6 +149,7 @@ jobs:
   driver-htl-qemu-arm:
     name: Driver HTL / HIL - ARM Cortex-M3 (QEMU)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -187,6 +217,7 @@ jobs:
   driver-htl-qemu-rv32:
     name: Driver HTL / HIL - RISC-V RV32 (QEMU)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -253,6 +284,7 @@ jobs:
   driver-abi-compliance:
     name: Driver ABI & Architecture Compliance
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:

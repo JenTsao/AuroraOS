@@ -1,0 +1,106 @@
+name: Bug Report
+description: Report a reproducible non-security defect in AuroraOS.
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in AuroraOS.
+
+        **Security vulnerabilities:** do NOT report them in a public issue. Use [GitHub Private Vulnerability Reporting](https://github.com/JenTsao/AuroraOS/security/advisories/new) instead (see `SECURITY.md`).
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity (AGENTS.md section 56)
+      description: |
+        Use the Priority Levels defined in AGENTS.md §56:
+        - **P0 — Critical:** capability bypass, memory corruption, kernel crash, scheduler corruption, IPC isolation failure, privilege escalation, boot failure. Must be addressed before feature work continues.
+        - **P1 — High:** major architecture/dependency defects, unbounded allocation, serious race condition, incorrect API semantics. Should be fixed before substantial new functionality.
+        - **P2 — Medium:** missing tests, documentation drift, local abstraction problems, maintainability defects. Addressed during normal maintenance.
+        - **P3 — Low:** minor style inconsistency, non-critical comments, small refactoring opportunities.
+      options:
+        - P0
+        - P1
+        - P2
+        - P3
+    validations:
+      required: true
+
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Affected subsystem
+      options:
+        - Kernel (scheduler / task / sync)
+        - IPC & CSpace / capabilities
+        - Memory (MMU / MPU / heap / allocator)
+        - Syscall ABI / POSIX
+        - VFS / storage / filesystems
+        - Drivers / HAL / board support
+        - Network / BLE / lwIP
+        - Arch / bare-metal trap & context switch (Cortex-M, Cortex-A, RISC-V, AArch64)
+        - Boot / secure boot / OTA
+        - SDK / userspace API / apps / UI
+        - Build / CMake / Kconfig / toolchain
+        - Tests / CI / host stubs
+    validations:
+      required: true
+
+  - type: input
+    id: commit_sha
+    attributes:
+      label: Commit SHA
+      description: Full commit SHA where the bug was observed (output of `git rev-parse HEAD`).
+      placeholder: e.g. 751a77c0... (full 40-character SHA preferred)
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Build environment / target
+      description: OS, compiler/toolchain version, build type, board/target or host test configuration, Kconfig overrides.
+      placeholder: e.g. Ubuntu 24.04, gcc-arm-none-eabi 13.2, BOARD=lm3s6965-qb Release; or Windows 11 host tests Debug
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction steps
+      description: Exact commands, configuration and input needed to reproduce from a clean checkout. Include smallest code snippet if applicable.
+      placeholder: |
+        1. git checkout <sha>
+        2. cmake -S tests -B build_tests -DCMAKE_BUILD_TYPE=Debug
+        3. cmake --build build_tests -j
+        4. ctest --test-dir build_tests -R <TestName> --output-on-failure
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What AuroraOS should do according to specification, capability invariants or documented API semantics.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What actually happens (crash, hang, wrong return code, invariant violation, wrong output, etc.).
+    validations:
+      required: true
+
+  - type: textarea
+    id: tests_logs
+    attributes:
+      label: Related tests, logs or artifacts
+      description: Existing test names that cover this area, failing CTest/GTest output, QEMU serial logs (`boot.log`, `qemu_hil.log`), JUnit artifacts or core dumps.
+      render: text
+    validations:
+      required: false

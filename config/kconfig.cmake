@@ -25,8 +25,9 @@ if(AURORA_KCONFIG_OVERLAY)
     endif()
     list(APPEND _aurora_genconfig_args --config "${AURORA_KCONFIG_OVERLAY}")
 endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 execute_process(
-    COMMAND python ${CMAKE_SOURCE_DIR}/scripts/genconfig.py ${_aurora_genconfig_args}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/genconfig.py ${_aurora_genconfig_args}
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     RESULT_VARIABLE GENCONFIG_RESULT
 )

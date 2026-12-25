@@ -1,0 +1,8 @@
+build*/
+tests/build*/
+**/build*/
+.git/
+__pycache__/
+**/__pycache__/
+.workbuddy/
+.agent/

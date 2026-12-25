@@ -1,12 +1,14 @@
 @echo off
 :: auroraOS Environment Setup
-:: You can set these environment variables before running this script,
-:: otherwise they will default to the J:\CODE paths used by the original author.
+:: Precedence for each tool directory:
+::   1. Existing environment variable (respected, never overwritten)
+::   2. Legacy default J:\CODE\... path, only if that directory actually exists
+::   3. Auto-detected via `where <tool>` on the current PATH
 
-if "%MY_CMAKE_PATH%"=="" set "MY_CMAKE_PATH=J:\CODE\CMAKE\bin"
-if "%MY_MINGW_PATH%"=="" set "MY_MINGW_PATH=J:\CODE\MINGW64\bin"
-if "%MY_QEMU_PATH%"=="" set "MY_QEMU_PATH=J:\CODE\QEMU"
-if "%MY_ARM_PATH%"==""  set "MY_ARM_PATH=J:\CODE\arm-gnu-toolchain\bin"
+call :resolve_dir MY_CMAKE_PATH "J:\CODE\CMAKE\bin" cmake.exe
+call :resolve_dir MY_MINGW_PATH "J:\CODE\MINGW64\bin" mingw32-make.exe
+call :resolve_dir MY_QEMU_PATH "J:\CODE\QEMU" qemu-system-arm.exe
+call :resolve_dir MY_ARM_PATH  "J:\CODE\arm-gnu-toolchain\bin" arm-none-eabi-gcc.exe
 
 set "PATH=%MY_ARM_PATH%;%MY_CMAKE_PATH%;%MY_MINGW_PATH%;%MY_QEMU_PATH%;%PATH%"
 
@@ -20,3 +22,18 @@ echo ====================================================
 echo.
 
 cmd /k
+exit /b 0
+
+:: Usage: call :resolve_dir VAR_NAME "legacy_dir" tool_exe
+:resolve_dir
+if defined %~1 exit /b 0
+if exist "%~2" (
+    set "%~1=%~2"
+    exit /b 0
+)
+for /f "delims=" %%i in ('where %~3 2^>nul') do (
+    if not defined %~1 (
+        for %%j in ("%%i") do set "%~1=%%~dpj"
+    )
+)
+exit /b 0

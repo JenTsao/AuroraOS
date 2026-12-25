@@ -24,6 +24,7 @@ set(GTEST_VERSION "v1.17.0")
 FetchContent_Declare(
     googletest
     URL https://github.com/google/googletest/archive/refs/tags/${GTEST_VERSION}.zip
+    URL_HASH SHA256=40d4ec942217dcc84a9ebe2a68584ada7d4a33a8ee958755763278ea1c5e18ff
     DOWNLOAD_EXTRACT_TIMESTAMP ON
 )
 
@@ -269,9 +270,19 @@ set(AURORA_HOST_TEST_INCLUDE_DIRS
     "${AURORA_ROOT}/3rdparty/quickjs"
 )
 
+# Keep mock OTA dev mode default for host parity, but allow testing production
+# OTA signature checks with -DAURORA_HOST_OTA_DEV_MODE=OFF (firmware Kconfig
+# forbids overriding CONFIG_* from the CLI; host tests are a separate build).
+option(AURORA_HOST_OTA_DEV_MODE "Enable mock OTA dev mode in host tests" ON)
+if(AURORA_HOST_OTA_DEV_MODE)
+    set(HOST_OTA_DEV_MODE_DEF CONFIG_OTA_DEV_MODE=1)
+else()
+    set(HOST_OTA_DEV_MODE_DEF CONFIG_OTA_DEV_MODE=0)
+endif()
+
 set(AURORA_HOST_TEST_COMPILE_DEFS
     AURORA_HOST_TEST=1
-    CONFIG_OTA_DEV_MODE=1
+    ${HOST_OTA_DEV_MODE_DEF}
     CONFIG_NO_PTHREAD=1
     CONFIG_BIGNUM=1
     "CONFIG_VERSION=\"2024-01-13\""
@@ -348,12 +359,15 @@ if(ENABLE_COVERAGE)
 
     find_program(GCOVR_PATH gcovr)
     if(GCOVR_PATH)
+        # Keep filter scope aligned with CI (.github/workflows/build.yml coverage job).
         add_custom_target(coverage
             COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-            COMMAND ${GCOVR_PATH} --root ${AURORA_ROOT} --filter "${AURORA_ROOT}/kernel/.*" --filter "${AURORA_ROOT}/vfs/.*" --filter "${AURORA_ROOT}/ai/.*" --html-details coverage.html
+            COMMAND ${GCOVR_PATH} --root ${AURORA_ROOT} ${CMAKE_CURRENT_BINARY_DIR} --filter "kernel/" --filter "vfs/" --filter "apps/" --filter "drivers/" --filter "net/" --exclude "3rdparty/" --exclude "tests/" --print-summary --xml-pretty -o coverage.xml --html-details coverage.html
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Running tests and generating HTML coverage report..."
         )
+    else()
+        message(WARNING "ENABLE_COVERAGE=ON but gcovr was not found; the 'coverage' report target will not be generated (install gcovr from requirements.txt).")
     endif()
 endif()
 
@@ -413,11 +427,12 @@ else()
 endif()
 
 if(ENABLE_QEMU_HIL)
+    set(AURORA_QEMU_HIL_DIR "${AURORA_ROOT}/build_lm3s" CACHE PATH "Directory containing the QEMU firmware ELF for HIL tests")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
         add_test(NAME QemuHilTest
             COMMAND ${Python3_EXECUTABLE} ${AURORA_ROOT}/scripts/hil_runner.py
-            WORKING_DIRECTORY ${AURORA_ROOT}/build
+            WORKING_DIRECTORY "${AURORA_QEMU_HIL_DIR}"
         )
         set_tests_properties(QemuHilTest PROPERTIES TIMEOUT 60)
     endif()

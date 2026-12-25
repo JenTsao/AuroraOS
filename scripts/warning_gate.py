@@ -36,8 +36,9 @@ Baseline bootstrap
 ------------------
 When the baseline file for a board does not exist the gate runs in bootstrap
 mode: it reports every diagnostic, uploads the normalised list as an artifact,
-and exits 0 with a `::warning::`.  This mirrors the `COVERAGE_MIN_LINE=0.0`
-bootstrap already used by the coverage job.  To adopt a baseline:
+and exits 0 with a `::warning::`.  Pass `--require-baseline` in CI jobs whose
+board already has a committed baseline to turn a missing baseline into a hard
+failure (exit 1).  To adopt a baseline:
 
     python3 scripts/warning_gate.py --update-baseline \\
         config/warning_baseline/<board>.txt build.log
@@ -56,9 +57,12 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import contextlib
+import io
 import posixpath
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 # `path:line:col: warning: msg [-Wflag]` and the two-column variant
@@ -357,6 +361,7 @@ def _self_test() -> int:
         ),
     ]
     failures = 0
+    extra_cases = 0
     for name, log, expected in cases:
         got = [d.key for d in parse_log(log, root)]
         if got != expected:
@@ -372,10 +377,44 @@ def _self_test() -> int:
         failures += 1
         print(f"FAIL [firmware excludes tests/]\n  got {fw_excluded}")
 
+    # --require-baseline must reject a missing baseline while default bootstrap stays 0.
+    extra_cases = 4
+    with tempfile.TemporaryDirectory() as tmp:
+        tdir = Path(tmp)
+        log_file = tdir / "build.log"
+        log_file.write_text("", encoding="utf-8")
+        missing = tdir / "missing_baseline.txt"
+
+        def run_gate(extra: list[str]) -> int:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                return main(["--baseline", str(missing), str(log_file), *extra])
+
+        gate_checks = [
+            ("missing baseline bootstrap exits 0", run_gate([]) == 0),
+            ("missing baseline with --require-baseline exits 1",
+             run_gate(["--require-baseline"]) == 1),
+        ]
+        write_baseline(missing, [])
+        gate_checks.append(
+            ("existing baseline with --require-baseline exits 0",
+             run_gate(["--require-baseline"]) == 0)
+        )
+        log_file.write_text("kernel/a.cpp:1:1: warning: new [-Wfoo]\n", encoding="utf-8")
+        gate_checks.append(
+            ("existing baseline with --require-baseline still catches new warning",
+             run_gate(["--require-baseline"]) == 1)
+        )
+        for name, ok in gate_checks:
+            if not ok:
+                failures += 1
+                print(f"FAIL [{name}]")
+
+    total_cases = len(cases) + 1 + extra_cases
     if failures:
-        print(f"\n{failures}/{len(cases) + 1} self-test case(s) failed.")
+        print(f"\n{failures}/{total_cases} self-test case(s) failed.")
         return 1
-    print(f"self-test OK ({len(cases) + 1} cases)")
+    print(f"self-test OK ({total_cases} cases)")
     return 0
 
 
@@ -388,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="accepted-diagnostics baseline for this board")
     parser.add_argument("--report", action="store_true",
                         help="always exit 0 (reporting only)")
+    parser.add_argument("--require-baseline", action="store_true",
+                        help="exit 1 if --baseline file is missing instead of bootstrap")
     parser.add_argument("--update-baseline", type=Path, metavar="PATH",
                         help="write the observed diagnostics to PATH as baseline")
     parser.add_argument("--exclude-prefix", action="append", default=None,
@@ -437,6 +478,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--baseline is required unless --report/--update-baseline is used")
 
     if not args.baseline.exists():
+        if args.require_baseline:
+            print(
+                f"::error::No baseline at {args.baseline} (--require-baseline set); "
+                "refusing to fall back to bootstrap mode."
+            )
+            return 1
         report(diags, "diagnostics")
         print(
             f"::warning::No baseline at {args.baseline} -- bootstrap mode. "

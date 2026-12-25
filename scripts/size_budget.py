@@ -38,10 +38,13 @@ Exit codes: 0 = within budget (or no budget configured), 1 = over budget,
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 BUDGET_PATH = Path(__file__).resolve().parent.parent / "config" / "size_budget.json"
@@ -170,9 +173,11 @@ def read_size(elf: Path, size_cmd: str) -> dict[str, int]:
 
 def _self_test() -> int:
     failures = 0
+    total = 0
 
     def check(name: str, condition: bool, detail: str = "") -> None:
-        nonlocal failures
+        nonlocal failures, total
+        total += 1
         if not condition:
             failures += 1
             print(f"FAIL [{name}] {detail}")
@@ -217,7 +222,30 @@ def _self_test() -> int:
 
     check("round_up never returns 0", round_up(0, 1024) == 1024)
 
-    total = 14
+    # --require-budget: missing board entry must fail when explicitly required.
+    with tempfile.TemporaryDirectory() as tmp:
+        tdir = Path(tmp)
+        bfile = tdir / "size_budget.json"
+        bfile.write_text(json.dumps({"boards": {"known-board": {"text": 100000}}}), encoding="utf-8")
+        size_file = tdir / "size.txt"
+        size_file.write_text(sample, encoding="utf-8")
+
+        def run_cli(extra: list[str]) -> int:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                return main([
+                    "--budget-file", str(bfile), "--size-text", str(size_file),
+                    "--board", "unknown-board", *extra,
+                ])
+
+        check("missing budget board defaults to exit 0", run_cli([]) == 0)
+        check("missing budget with --require-budget exits 1", run_cli(["--require-budget"]) == 1)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            known_rc = main(["--budget-file", str(bfile), "--size-text", str(size_file),
+                             "--board", "known-board", "--require-budget"])
+        check("configured board with --require-budget passes", known_rc == 0)
+
     if failures:
         print(f"\n{failures}/{total} self-test case(s) failed.")
         return 1
@@ -236,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--budget-file", type=Path, default=BUDGET_PATH)
     parser.add_argument("--update", action="store_true",
                         help="rewrite the ratchet budgets from this measurement")
+    parser.add_argument("--require-budget", action="store_true",
+                        help="fail (exit 1) if this board has no entry in size_budget.json")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
 
@@ -254,6 +284,13 @@ def main(argv: list[str] | None = None) -> int:
 
     budget = boards.get(args.board)
     if budget is None:
+        if args.require_budget:
+            print(
+                f"::error::No size budget configured for '{args.board}' in {args.budget_file} "
+                "(--require-budget set); refusing to pass without a budget.",
+                file=sys.stderr,
+            )
+            return 1
         print(f"::notice::No size budget configured for '{args.board}' -- reporting only.")
         return 0
 

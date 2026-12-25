@@ -5,7 +5,7 @@ name: CI - Nightly Fuzzing (long run)
 # 持久化，崩溃制品上传为 artifact。
 #
 # 为什么独立成文件，而不是给 build.yml 加 schedule：
-#   `schedule` 是 workflow 级触发器。加到 build.yml 会让全部 21 个 job 每天
+#   `schedule` 是 workflow 级触发器。加到 build.yml 会让全部 25 个 job 每天
 #   全量重跑（含 6 次交叉编译与整条 release 前置链），成本远高于收益。夜间
 #   任务只需要长时 fuzz 这一项，因此单独一个 workflow，PR 反馈时间不变。
 #

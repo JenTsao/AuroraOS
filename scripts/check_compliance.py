@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """check_compliance.py — AuroraOS Compliance Baseline CI Script
 
-Parses docs/compliance_baseline.md for <!-- CHECK:... --> annotations
+Parses DOCS/compliance_baseline.md for <!-- CHECK:... --> annotations
 and verifies each rule against the repository.
 
 Exit code 0 = all enforced rules pass.
@@ -20,15 +20,20 @@ Supported kinds:
     content_absent  <file> must NOT contain <value> as a literal string
     single_define   <file> must define <value> (via #define) exactly once
     no_include_from <dir>  must not #include paths starting with <value>/
-    test_count_min  build_tests must have at least <value> test cases (reads CTestTestfile)
+    test_count_min  repository must have at least <value> test cases; counts add_test(
+                    entries from a CTest build tree (auto-detected or --build-dir), or
+                    falls back to counting TEST/TEST_F/TEST_P macros + SdkContractSync
 """
 
 import argparse
-import os
+import contextlib
+import io
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 # ─────────────────────────── helpers ────────────────────────────────────────
 
@@ -120,27 +125,88 @@ def check_no_include_from(root: Path, src_dir: str, forbidden_prefix: str) -> Tu
     return ok, detail
 
 
-def check_test_count_min(root: Path, _target: str, value: str) -> Tuple[bool, str]:
-    """Count 'add_test(' entries in tests/CMakeLists.txt as a proxy for test count."""
-    # ctest discovers tests; we count add_test() calls in tests/CMakeLists.txt as lower bound.
-    cmake = root / "tests" / "CMakeLists.txt"
-    if not cmake.exists():
-        return False, "tests/CMakeLists.txt not found"
-    text = cmake.read_text(encoding="utf-8", errors="replace")
-    # More reliable: count lines with gtest_discover_tests / add_test
-    # AuroraOS uses gtest_discover_tests; individual test count can't be
-    # determined statically.  Fall back to checking the CMakeLists exists
-    # and contains the suite registration.
-    has_discover = "gtest_discover_tests" in text or "add_test" in text
-    if not has_discover:
-        return False, "No test registration found in tests/CMakeLists.txt"
+STATIC_TEST_DIRS = (
+    "tests/unit",
+    "tests/integration",
+    "tests/stress",
+    "experimental/tests/unit",
+)
+TEST_MACRO_RE = re.compile(r"^\s*TEST(?:_F|_P)?\s*\(", re.MULTILINE)
+ADD_TEST_RE = re.compile(r"^\s*add_test\s*\(", re.MULTILINE | re.IGNORECASE)
+TOTAL_TESTS_RE = re.compile(r"Total Tests:\s*(\d+)")
+
+
+def count_static_tests(root: Path) -> int:
+    """Count TEST/TEST_F/TEST_P definitions in test dirs, plus 1 for SdkContractSync."""
+    total = 0
+    for rel in STATIC_TEST_DIRS:
+        directory = root / rel
+        if not directory.is_dir():
+            continue
+        for source in directory.rglob("*.cpp"):
+            text = source.read_text(encoding="utf-8", errors="replace")
+            total += len(TEST_MACRO_RE.findall(text))
+    # tests/CMakeLists.txt registers scripts/check_sdk_contract.py via add_test().
+    return total + 1
+
+
+def count_build_dir_tests(build: Path) -> Tuple[Optional[int], str]:
+    """Count tests from CTestTestfile.cmake / *_tests.cmake or `ctest -N`."""
+    files: List[Path] = []
+    ctest_file = build / "CTestTestfile.cmake"
+    if ctest_file.is_file():
+        files.append(ctest_file)
+    files.extend(sorted(build.glob("*_tests.cmake")))
+    total = 0
+    for f in dict.fromkeys(files):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        total += len(ADD_TEST_RE.findall(text))
+    if total > 0:
+        return total, f"{total} add_test() entries in {build}"
+
+    try:
+        proc = subprocess.run(
+            ["ctest", "--test-dir", str(build), "-N"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        match = TOTAL_TESTS_RE.search(proc.stdout + "\n" + proc.stderr)
+        if match:
+            return int(match.group(1)), f"`ctest --test-dir {build} -N` Total Tests"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None, ""
+
+
+def count_tests(root: Path, build_dir: Optional[str] = None) -> Tuple[Optional[int], str]:
+    """Return (test_count, source_description); test_count is None on explicit bad dir."""
+    if build_dir:
+        candidate = Path(build_dir)
+        if not candidate.is_absolute() and not candidate.exists():
+            candidate = root / build_dir
+        if not candidate.is_dir():
+            return None, f"--build-dir {build_dir} does not exist"
+        count, source = count_build_dir_tests(candidate)
+        if count is not None:
+            return count, source
+        return None, f"no tests found in --build-dir {candidate}"
+
+    for name in ("build_tests", "build"):
+        candidate = root / name
+        if candidate.is_dir():
+            count, source = count_build_dir_tests(candidate)
+            if count is not None:
+                return count, source
+    return count_static_tests(root), "static TEST/TEST_F/TEST_P count + 1 (SdkContractSync)"
+
+
+def check_test_count_min(root: Path, _target: str, value: str,
+                         build_dir: Optional[str] = None) -> Tuple[bool, str]:
     minimum = int(value)
-    # We report a soft check: the suite must be registered.  Actual count
-    # is validated at runtime by the unit-tests job.
-    return True, (
-        f"Test suite registration present in tests/CMakeLists.txt "
-        f"(runtime count verified by unit-tests job, expected >= {minimum})"
-    )
+    count, source = count_tests(root, build_dir)
+    if count is None:
+        return False, f"cannot determine test count: {source}"
+    ok = count >= minimum
+    return ok, f"test count {count} {'>=' if ok else '<'} minimum {minimum} (source: {source})"
 
 
 # ─────────────────────────── dispatch ───────────────────────────────────────
@@ -157,10 +223,93 @@ DISPATCH = {
 
 # ─────────────────────────── main ───────────────────────────────────────────
 
-def main() -> int:
+def _self_test() -> int:
+    """Hermetic self-tests using temporary repo roots (no external build needed)."""
+    failures = 0
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal failures
+        if not cond:
+            failures += 1
+            print(f"FAIL [{name}] {detail}")
+
+    def run_main(argv: List[str]) -> Tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = main(argv)
+        return rc, buf.getvalue()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        # 1. Missing baseline fails by default.
+        rc, out = run_main(["--repo-root", str(root)])
+        check("missing baseline returns non-zero", rc != 0, f"rc={rc}")
+        check("missing baseline prints ::error::", "::error::" in out, out)
+
+        # 2. Missing baseline allowed with explicit bootstrap flag.
+        rc, out = run_main(["--repo-root", str(root), "--allow-missing-baseline"])
+        check("allow-missing-baseline returns 0", rc == 0, f"rc={rc}")
+
+        # 3. Static counter counts TEST/TEST_F/TEST_P in all four dirs + 1.
+        for rel in STATIC_TEST_DIRS:
+            (root / rel).mkdir(parents=True, exist_ok=True)
+        (root / "tests/unit/a.cpp").write_text(
+            "TEST(A, One) {}\n  TEST_F(B, Two) {}\n// TEST(NotCounted, Inline)\n",
+            encoding="utf-8",
+        )
+        (root / "tests/integration/b.cpp").write_text("TEST_P(C, Three) {}\n", encoding="utf-8")
+        (root / "experimental/tests/unit/d.cpp").write_text("TEST(D, Four) {}\n", encoding="utf-8")
+        static_count = count_static_tests(root)
+        check("static counter counts macros + SdkContractSync", static_count == 5, str(static_count))
+
+        baseline = root / "DOCS/compliance_baseline.md"
+        baseline.parent.mkdir(parents=True, exist_ok=True)
+        baseline.write_text("<!-- CHECK:T-01:test_count_min:tests/CMakeLists.txt:5 -->\n", encoding="utf-8")
+        rc, out = run_main(["--repo-root", str(root)])
+        check("static count >= minimum passes", rc == 0, out)
+        baseline.write_text("<!-- CHECK:T-01:test_count_min:tests/CMakeLists.txt:6 -->\n", encoding="utf-8")
+        rc, out = run_main(["--repo-root", str(root)])
+        check("test count below minimum fails", rc == 1, f"rc={rc}\n{out}")
+
+        # 4. Build-dir CTest files take precedence over static counting.
+        bdir = root / "build_tests"
+        bdir.mkdir()
+        (bdir / "CTestTestfile.cmake").write_text('add_test([=[SdkContractSync]=] "python")\n', encoding="utf-8")
+        (bdir / "aurora_tests[1]_tests.cmake").write_text(
+            "".join(f'add_test([=[t{i}]=] "bin")\n' for i in range(10)), encoding="utf-8",
+        )
+        baseline.write_text("<!-- CHECK:T-01:test_count_min:auto:11 -->\n", encoding="utf-8")
+        rc, out = run_main(["--repo-root", str(root), "--build-dir", str(bdir)])
+        check("build-dir add_test count works (11 tests)", rc == 0, out)
+        baseline.write_text("<!-- CHECK:T-01:test_count_min:auto:12 -->\n", encoding="utf-8")
+        rc, _ = run_main(["--repo-root", str(root), "--build-dir", str(bdir)])
+        check("build-dir below minimum fails", rc == 1, f"rc={rc}")
+
+        # 5. Explicit nonexistent --build-dir fails rather than silently falling back.
+        rc, _ = run_main(["--repo-root", str(root), "--build-dir", str(root / "no_such_build")])
+        check("nonexistent explicit --build-dir fails", rc == 1, f"rc={rc}")
+
+    if failures:
+        print(f"self-test FAILED ({failures} case(s))")
+        return 1
+    print("self-test OK (9 cases)")
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="AuroraOS compliance baseline checker")
     parser.add_argument("--repo-root", default=".", help="Path to repository root")
-    args = parser.parse_args()
+    parser.add_argument("--build-dir", default=None,
+                        help="CTest build directory for test_count_min (default: probe build_tests, build)")
+    parser.add_argument("--allow-missing-baseline", action="store_true",
+                        help="Bootstrap escape hatch: exit 0 when compliance_baseline.md is absent")
+    parser.add_argument("--self-test", action="store_true",
+                        help="Run built-in self-tests and exit")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return _self_test()
 
     root = Path(args.repo_root).resolve()
     # The repo stores docs under DOCS/ (uppercase).  Look there first, then
@@ -173,15 +322,22 @@ def main() -> int:
     baseline = next((p for p in baseline_candidates if p.exists()), None)
 
     if baseline is None:
+        if args.allow_missing_baseline:
+            print(
+                f"INFO: compliance_baseline.md not found (checked {baseline_candidates[0]} and {baseline_candidates[1]}); "
+                "skipping (--allow-missing-baseline)."
+            )
+            return 0
         print(
-            f"INFO: compliance_baseline.md not found (checked {baseline_candidates[0]} and {baseline_candidates[1]}); skipping."
+            f"::error::compliance_baseline.md not found (checked {baseline_candidates[0]} and {baseline_candidates[1]}). "
+            "Compliance gate requires a baseline (use --allow-missing-baseline only for bootstrap)."
         )
-        return 0
+        return 1
 
     checks = parse_checks(baseline)
     if not checks:
-        print("WARNING: No CHECK: annotations found in compliance_baseline.md")
-        return 0
+        print("::error::No CHECK: annotations found in compliance_baseline.md")
+        return 1
 
     passed = 0
     failed = 0
@@ -196,7 +352,10 @@ def main() -> int:
             warned += 1
             continue
         try:
-            ok, detail = fn(root, target, value)
+            if kind == "test_count_min":
+                ok, detail = fn(root, target, value, build_dir=args.build_dir)  # type: ignore[misc]
+            else:
+                ok, detail = fn(root, target, value)
         except Exception as exc:  # noqa: BLE001
             ok, detail = False, f"exception: {exc}"
 

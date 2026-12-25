@@ -49,6 +49,7 @@ jobs:
   codeql:
     name: CodeQL C/C++ (cross-file dataflow)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       security-events: write
@@ -152,6 +153,7 @@ jobs:
 
     - name: Upload filtered SARIF to code scanning
       uses: github/codeql-action/upload-sarif@v4
+      continue-on-error: true
       with:
         sarif_file: ${{ github.workspace }}/codeql-sarif
         category: "/language:c-cpp"

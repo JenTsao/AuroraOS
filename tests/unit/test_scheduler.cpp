@@ -422,7 +422,26 @@ TEST_F(SchedulerTest, SleepMsSetsSleepTicksSwitchesToIdleAndWakesOnTick) {
 }
 
 TEST_F(SchedulerTest, SleepMsWithNullCurrentTcbIsSafeNoOp) {
+    TaskControlBlock* const worker = add_task(TaskPriority::Normal);
+    ASSERT_NE(worker, nullptr);
+
     g_current_tcb_ptr = nullptr;
+    g_next_tcb_ptr = nullptr;
+    const int task_count_before = Scheduler::instance().get_task_count();
+    const uint32_t switches_before = Scheduler::instance().get_total_switches();
+    const uint32_t active_ticks_before = Scheduler::instance().get_active_ticks();
+    const uint32_t idle_ticks_before = Scheduler::instance().get_idle_ticks();
+
     Scheduler::instance().sleep_ms(10u);
-    SUCCEED();
+
+    // current_tcb 为空时 sleep_ms 必须在修改任何任务或调度状态前直接返回。
+    EXPECT_EQ(g_current_tcb_ptr, nullptr);
+    EXPECT_EQ(g_next_tcb_ptr, nullptr);
+    EXPECT_EQ(Scheduler::instance().get_current_tcb(), nullptr);
+    EXPECT_EQ(Scheduler::instance().get_task_count(), task_count_before);
+    EXPECT_EQ(Scheduler::instance().get_total_switches(), switches_before);
+    EXPECT_EQ(Scheduler::instance().get_active_ticks(), active_ticks_before);
+    EXPECT_EQ(Scheduler::instance().get_idle_ticks(), idle_ticks_before);
+    EXPECT_EQ(worker->scheduler.state, TaskState::Ready);
+    EXPECT_EQ(worker->scheduler.sleep_ticks, 0u);
 }

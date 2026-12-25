@@ -1014,13 +1014,16 @@ Do not claim an experimental feature is production-ready.
 
 Host-side tests are mandatory for testable kernel algorithms.
 
-Typical workflow:
+Typical workflow (cross-platform, works in PowerShell/bash/cmd; `--parallel` avoids `$(nproc)`):
 
 ```bash
 cmake -S tests -B build_tests -DCMAKE_BUILD_TYPE=Debug
-cmake --build build_tests -j$(nproc)
+cmake --build build_tests --parallel
 ctest --test-dir build_tests --output-on-failure
 ```
+
+On Windows without Visual Studio, pass `-G Ninja` and point CMake at MinGW compilers
+if the default `NMake Makefiles` generator fails for lack of `nmake`.
 
 When modifying:
 
@@ -1489,27 +1492,32 @@ Do not claim a test was run if it was not run.
 
 # 53. Quick Verification
 
-Host tests:
+Host tests (PowerShell, cmd, and bash compatible; run build before ctest so a
+failed build never tests a stale binary):
 
 ```bash
 cmake -S tests -B build_tests -DCMAKE_BUILD_TYPE=Debug
-cmake --build build_tests -j$(nproc)
+cmake --build build_tests --parallel
 ctest --test-dir build_tests --output-on-failure
+python scripts/check_syscall_abi.py
 ```
 
-Primary QEMU target:
+On Windows with MinGW and without Visual Studio, configure with `-G Ninja` (and
+`-DCMAKE_C_COMPILER=<mingw>/gcc.exe -DCMAKE_CXX_COMPILER=<mingw>/g++.exe` if the
+compiler is not on `PATH`). Also run `python scripts/check_compliance.py` to check
+the repository compliance baseline.
+
+Primary QEMU target (no `mkdir -p` / `cd` required):
 
 ```bash
-mkdir -p build
-cd build
-cmake -DBOARD=lm3s6965-qb ..
-cmake --build . -j$(nproc)
+cmake -S . -B build -DBOARD=lm3s6965-qb
+cmake --build build --parallel
 ```
 
 If QEMU is available:
 
 ```bash
-qemu-system-arm -M lm3s6965evb -nographic -kernel auroraOS.elf
+qemu-system-arm -M lm3s6965evb -nographic -kernel build/auroraOS.elf
 ```
 
 Do not install dependencies or modify the development environment unnecessarily.

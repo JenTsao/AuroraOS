@@ -13,12 +13,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   # ═══════════════════════════════════════════════════════════════════
-  # Job 1: Host Unit Tests (GoogleTest, ~196 tests)
+  # Job 1: Host Unit Tests (GoogleTest / CTest)
   # ═══════════════════════════════════════════════════════════════════
   unit-tests:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      test_count: ${{ steps.cnt.outputs.test_count }}
     steps:
     - uses: actions/checkout@v4
       with:
@@ -47,7 +53,28 @@ jobs:
       run: cmake --build build_tests -j$(nproc)
 
     - name: Run tests
-      run: ctest --test-dir build_tests --output-on-failure --timeout 30
+      run: ctest --test-dir build_tests --output-on-failure --timeout 30 --output-junit junit.xml
+
+    - name: Check syscall stub ABI consistency
+      run: python3 scripts/check_syscall_abi.py
+
+    - name: Record test count
+      id: cnt
+      shell: bash
+      run: |
+        COUNT=$(ctest --test-dir build_tests -N | sed -n 's/Total Tests: //p' | head -n1)
+        echo "test_count=${COUNT:-0}" >> "$GITHUB_OUTPUT"
+
+    - name: Upload JUnit results and CTest log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: junit-unit-tests
+        path: |
+          build_tests/junit.xml
+          build_tests/Testing/Temporary/LastTest.log
+        if-no-files-found: warn
+        retention-days: 30
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 1b: Compiler warning ratchet (-Wall -Wextra) — host build
@@ -63,6 +90,7 @@ jobs:
   compiler-warnings-host:
     name: Warnings (host tests)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs: unit-tests
     env:
       # Same injection mechanism as the firmware matrix: CMake composes
@@ -109,6 +137,7 @@ jobs:
       run: |
         python3 scripts/warning_gate.py \
           --baseline config/warning_baseline/host-tests-${{ runner.os }}.txt \
+          --require-baseline \
           --repo-root . \
           warn_host_build.log
 
@@ -130,6 +159,7 @@ jobs:
   # ══════════════════════════════════════════════════════════════════
   unit-tests-32bit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     continue-on-error: true
     steps:
     - uses: actions/checkout@v4
@@ -157,13 +187,25 @@ jobs:
       run: cmake --build build_tests_32 -j$(nproc)
 
     - name: Run tests
-      run: ctest --test-dir build_tests_32 --output-on-failure --timeout 30
+      run: ctest --test-dir build_tests_32 --output-on-failure --timeout 30 --output-junit junit.xml
+
+    - name: Upload JUnit results and CTest log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: junit-unit-tests-32bit
+        path: |
+          build_tests_32/junit.xml
+          build_tests_32/Testing/Temporary/LastTest.log
+        if-no-files-found: warn
+        retention-days: 30
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 2: Sanitizer Builds (ASAN + UBSAN)
   # ═══════════════════════════════════════════════════════════════════
   sanitize:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs: unit-tests
     steps:
     - uses: actions/checkout@v4
@@ -191,7 +233,18 @@ jobs:
       run: cmake --build build_san -j$(nproc)
 
     - name: Run tests with sanitizers
-      run: ctest --test-dir build_san --output-on-failure --timeout 30
+      run: ctest --test-dir build_san --output-on-failure --timeout 30 --output-junit junit.xml
+
+    - name: Upload JUnit results and CTest log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: junit-sanitize
+        path: |
+          build_san/junit.xml
+          build_san/Testing/Temporary/LastTest.log
+        if-no-files-found: warn
+        retention-days: 30
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 2d: ThreadSanitizer (TSAN) — concurrency data-race detection
@@ -204,6 +257,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   tsan:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs: unit-tests
     steps:
     - uses: actions/checkout@v4
@@ -230,7 +284,18 @@ jobs:
       run: cmake --build build_tsan -j$(nproc)
 
     - name: Run tests under TSAN
-      run: setarch $(uname -m) -R ctest --test-dir build_tsan --output-on-failure --timeout 60
+      run: setarch $(uname -m) -R ctest --test-dir build_tsan --output-on-failure --timeout 60 --output-junit junit.xml
+
+    - name: Upload JUnit results and CTest log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: junit-tsan
+        path: |
+          build_tsan/junit.xml
+          build_tsan/Testing/Temporary/LastTest.log
+        if-no-files-found: warn
+        retention-days: 30
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 2b: Static Analysis (clang-tidy) — reporting, NON-blocking
@@ -242,6 +307,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   static-analysis:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs: unit-tests
     steps:
     - uses: actions/checkout@v4
@@ -357,6 +423,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   cppcheck:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     needs: unit-tests
     steps:
     - uses: actions/checkout@v4
@@ -462,6 +529,7 @@ jobs:
   compiler-warnings:
     name: Warnings (${{ matrix.board }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     needs: unit-tests
     strategy:
       # Each board reports independently: a board with a pre-existing build
@@ -474,18 +542,21 @@ jobs:
             build_type: Release
             extra_args: ''
             reset_kconfig: false
+            require_baseline: true
             apt: gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib
           - board: qemu_mps2_an500
             toolchain: config/toolchain.cmake
             build_type: Release
             extra_args: ''
             reset_kconfig: true
+            require_baseline: true
             apt: gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib
           - board: nucleo_l031k6
             toolchain: config/toolchain.cmake
             build_type: Release
             extra_args: ''
             reset_kconfig: false
+            require_baseline: true
             m0plus_config: true
             apt: gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib
           - board: miband8
@@ -495,18 +566,21 @@ jobs:
             # 拒绝（历史遗留的空操作，见 AGENTS.md §25）。
             extra_args: ''
             reset_kconfig: false
+            require_baseline: true
             apt: gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib
           - board: qemu_rv32_virt
             toolchain: config/toolchain_rv32.cmake
             build_type: Release
             extra_args: ''
             reset_kconfig: true
+            require_baseline: false
             apt: gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf
           - board: qemu_aarch64_virt
             toolchain: config/toolchain_aarch64.cmake
             build_type: Release
             extra_args: ''
             reset_kconfig: true
+            require_baseline: false
             apt: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
     env:
       # Appended to (never replaces) the toolchain flags -- see header note.
@@ -567,10 +641,15 @@ jobs:
 
     - name: Compiler warning gate
       run: |
+        EXTRA_ARGS=()
+        if [ "${{ matrix.require_baseline }}" = "true" ]; then
+          EXTRA_ARGS+=(--require-baseline)
+        fi
         python3 scripts/warning_gate.py \
           --baseline config/warning_baseline/${{ matrix.board }}.txt \
           --exclude-prefix tests/ \
           --repo-root . \
+          "${EXTRA_ARGS[@]}" \
           warn_build.log
 
     - name: Upload build log
@@ -590,6 +669,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   clang-format:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@v4
       with:
@@ -653,6 +733,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   build-lm3s6965:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
       with:
@@ -713,27 +794,58 @@ jobs:
     - name: Check firmware size
       run: |
         arm-none-eabi-size build_lm3s/auroraOS.elf
-        echo "---"
-        TEXT=$(arm-none-eabi-size build_lm3s/auroraOS.elf | tail -1 | awk '{print $1}')
-        DATA=$(arm-none-eabi-size build_lm3s/auroraOS.elf | tail -1 | awk '{print $2}')
-        BSS=$(arm-none-eabi-size build_lm3s/auroraOS.elf | tail -1 | awk '{print $3}')
-        TOTAL=$((TEXT + DATA + BSS))
-        echo "Total: ${TOTAL} bytes"
-        if [ $TOTAL -gt 262144 ]; then
-          echo "WARNING: Firmware exceeds 256KB Flash!"
-        fi
+        python3 scripts/size_budget.py --board lm3s6965-qb --elf build_lm3s/auroraOS.elf --size-cmd arm-none-eabi-size --require-budget
+
+    - name: Generate SHA256SUMS and build manifest
+      env:
+        BOARD_NAME: lm3s6965-qb
+        BUILD_DIR: build_lm3s
+        CC_BIN: arm-none-eabi-gcc
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import hashlib, json, os, subprocess
+        from datetime import datetime, timezone
+
+        bdir = os.environ["BUILD_DIR"]
+        elf_path = os.path.join(bdir, "auroraOS.elf")
+        with open(elf_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(bdir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write(digest + "  auroraOS.elf" + chr(10))
+        try:
+            cc_ver = subprocess.check_output(
+                [os.environ["CC_BIN"], "--version"], text=True
+            ).splitlines()[0]
+        except Exception as exc:
+            cc_ver = "unavailable: " + str(exc)
+        manifest = {
+            "board": os.environ["BOARD_NAME"],
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "compiler_version": cc_ver,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "elf_sha256": digest,
+        }
+        with open(os.path.join(bdir, "build-manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.write(chr(10))
+        EOF
 
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: firmware-lm3s6965
-        path: build_lm3s/auroraOS.elf
+        path: |
+          build_lm3s/auroraOS.elf
+          build_lm3s/SHA256SUMS
+          build_lm3s/build-manifest.json
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 4: Target Build — RISC-V 32 (QEMU Virt)
   # ═══════════════════════════════════════════════════════════════════
   build-rv32:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
       with:
@@ -830,17 +942,56 @@ jobs:
     - name: Check firmware size
       run: riscv64-unknown-elf-size build_rv32/auroraOS.elf
 
+    - name: Generate SHA256SUMS and build manifest
+      env:
+        BOARD_NAME: qemu_rv32_virt
+        BUILD_DIR: build_rv32
+        CC_BIN: riscv64-unknown-elf-gcc
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import hashlib, json, os, subprocess
+        from datetime import datetime, timezone
+
+        bdir = os.environ["BUILD_DIR"]
+        elf_path = os.path.join(bdir, "auroraOS.elf")
+        with open(elf_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(bdir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write(digest + "  auroraOS.elf" + chr(10))
+        try:
+            cc_ver = subprocess.check_output(
+                [os.environ["CC_BIN"], "--version"], text=True
+            ).splitlines()[0]
+        except Exception as exc:
+            cc_ver = "unavailable: " + str(exc)
+        manifest = {
+            "board": os.environ["BOARD_NAME"],
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "compiler_version": cc_ver,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "elf_sha256": digest,
+        }
+        with open(os.path.join(bdir, "build-manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.write(chr(10))
+        EOF
+
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: firmware-rv32
-        path: build_rv32/auroraOS.elf
+        path: |
+          build_rv32/auroraOS.elf
+          build_rv32/SHA256SUMS
+          build_rv32/build-manifest.json
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 4b: Target Build — MiB Band 8 (Apollo3 Blue / Cortex-M4F)
   # ═══════════════════════════════════════════════════════════════════
   build-miband8:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
       with:
@@ -893,17 +1044,56 @@ jobs:
           exit 1
         fi
 
+    - name: Generate SHA256SUMS and build manifest
+      env:
+        BOARD_NAME: miband8
+        BUILD_DIR: build_miband8
+        CC_BIN: arm-none-eabi-gcc
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import hashlib, json, os, subprocess
+        from datetime import datetime, timezone
+
+        bdir = os.environ["BUILD_DIR"]
+        elf_path = os.path.join(bdir, "auroraOS.elf")
+        with open(elf_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(bdir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write(digest + "  auroraOS.elf" + chr(10))
+        try:
+            cc_ver = subprocess.check_output(
+                [os.environ["CC_BIN"], "--version"], text=True
+            ).splitlines()[0]
+        except Exception as exc:
+            cc_ver = "unavailable: " + str(exc)
+        manifest = {
+            "board": os.environ["BOARD_NAME"],
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "compiler_version": cc_ver,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "elf_sha256": digest,
+        }
+        with open(os.path.join(bdir, "build-manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.write(chr(10))
+        EOF
+
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: firmware-miband8
-        path: build_miband8/auroraOS.elf
+        path: |
+          build_miband8/auroraOS.elf
+          build_miband8/SHA256SUMS
+          build_miband8/build-manifest.json
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 5: Target Build — Cortex-M0+ (Nucleo-L031K6)
   # ═══════════════════════════════════════════════════════════════════
   build-m0plus:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
       with:
@@ -944,31 +1134,58 @@ jobs:
     - name: Check firmware size
       run: |
         arm-none-eabi-size build_m0plus/auroraOS.elf
-        echo "---"
-        TEXT=$(arm-none-eabi-size build_m0plus/auroraOS.elf | tail -1 | awk '{print $1}')
-        DATA=$(arm-none-eabi-size build_m0plus/auroraOS.elf | tail -1 | awk '{print $2}')
-        BSS=$(arm-none-eabi-size build_m0plus/auroraOS.elf | tail -1 | awk '{print $3}')
-        TOTAL=$((TEXT + DATA + BSS))
-        echo "Total: ${TOTAL} bytes"
-        if [ $TOTAL -gt 65536 ]; then
-          echo "ERROR: Firmware exceeds 64KB Flash limit!"
-          exit 1
-        fi
-        if [ $((BSS)) -gt 8192 ]; then
-          echo "WARNING: BSS exceeds 8KB RAM!"
-        fi
+        python3 scripts/size_budget.py --board nucleo_l031k6 --elf build_m0plus/auroraOS.elf --size-cmd arm-none-eabi-size --require-budget
+
+    - name: Generate SHA256SUMS and build manifest
+      env:
+        BOARD_NAME: nucleo_l031k6
+        BUILD_DIR: build_m0plus
+        CC_BIN: arm-none-eabi-gcc
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import hashlib, json, os, subprocess
+        from datetime import datetime, timezone
+
+        bdir = os.environ["BUILD_DIR"]
+        elf_path = os.path.join(bdir, "auroraOS.elf")
+        with open(elf_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(bdir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write(digest + "  auroraOS.elf" + chr(10))
+        try:
+            cc_ver = subprocess.check_output(
+                [os.environ["CC_BIN"], "--version"], text=True
+            ).splitlines()[0]
+        except Exception as exc:
+            cc_ver = "unavailable: " + str(exc)
+        manifest = {
+            "board": os.environ["BOARD_NAME"],
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "compiler_version": cc_ver,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "elf_sha256": digest,
+        }
+        with open(os.path.join(bdir, "build-manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.write(chr(10))
+        EOF
 
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: firmware-m0plus
-        path: build_m0plus/auroraOS.elf
+        path: |
+          build_m0plus/auroraOS.elf
+          build_m0plus/SHA256SUMS
+          build_m0plus/build-manifest.json
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 5b: Target Build — AArch64 (QEMU Virt)
   # ═══════════════════════════════════════════════════════════════════
   build-aarch64:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
       with:
@@ -1023,17 +1240,56 @@ jobs:
     - name: Check firmware size
       run: aarch64-linux-gnu-size build_aarch64/auroraOS.elf
 
+    - name: Generate SHA256SUMS and build manifest
+      env:
+        BOARD_NAME: qemu_aarch64_virt
+        BUILD_DIR: build_aarch64
+        CC_BIN: aarch64-linux-gnu-gcc
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import hashlib, json, os, subprocess
+        from datetime import datetime, timezone
+
+        bdir = os.environ["BUILD_DIR"]
+        elf_path = os.path.join(bdir, "auroraOS.elf")
+        with open(elf_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(bdir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write(digest + "  auroraOS.elf" + chr(10))
+        try:
+            cc_ver = subprocess.check_output(
+                [os.environ["CC_BIN"], "--version"], text=True
+            ).splitlines()[0]
+        except Exception as exc:
+            cc_ver = "unavailable: " + str(exc)
+        manifest = {
+            "board": os.environ["BOARD_NAME"],
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "compiler_version": cc_ver,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "elf_sha256": digest,
+        }
+        with open(os.path.join(bdir, "build-manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.write(chr(10))
+        EOF
+
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: firmware-aarch64
-        path: build_aarch64/auroraOS.elf
+        path: |
+          build_aarch64/auroraOS.elf
+          build_aarch64/SHA256SUMS
+          build_aarch64/build-manifest.json
 
   # ═══════════════════════════════════════════════════════════════════
   # Job 6: Code Coverage Report
   # ═══════════════════════════════════════════════════════════════════
   coverage:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs: unit-tests
     steps:
     - uses: actions/checkout@v4
@@ -1061,7 +1317,18 @@ jobs:
       run: cmake --build build_cov -j$(nproc)
 
     - name: Run tests
-      run: ctest --test-dir build_cov --output-on-failure --timeout 30
+      run: ctest --test-dir build_cov --output-on-failure --timeout 30 --output-junit junit.xml
+
+    - name: Upload JUnit results and CTest log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: junit-coverage
+        path: |
+          build_cov/junit.xml
+          build_cov/Testing/Temporary/LastTest.log
+        if-no-files-found: warn
+        retention-days: 30
 
     - name: Generate coverage report
       run: |
@@ -1078,14 +1345,14 @@ jobs:
           -o coverage.xml
 
     - name: Coverage summary
-      run: gcovr --root . --filter 'kernel/' --filter 'vfs/' --filter 'apps/' --exclude '3rdparty/' --exclude 'tests/' --print-summary
+      run: gcovr --root . --filter 'kernel/' --filter 'vfs/' --filter 'apps/' --filter 'drivers/' --filter 'net/' --exclude '3rdparty/' --exclude 'tests/' --print-summary
 
     - name: Coverage ratchet gate
       env:
-        # Ratchet: after the first run, set COVERAGE_MIN_LINE to the printed
-        # line coverage (rounded down) to activate the gate; raise it as
-        # coverage improves. 0.0 keeps the gate in reporting-only bootstrap.
-        COVERAGE_MIN_LINE: 0.0
+        # Active ratchet: measured line coverage is ~70.1% (kernel/vfs/apps/
+        # drivers/net filters); keep a ~1% toolchain tolerance and raise the
+        # minimum as coverage improves. Must stay > 0 to block regressions.
+        COVERAGE_MIN_LINE: 69.0
       run: |
         python3 - <<'EOF'
         import os
@@ -1114,6 +1381,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   build-cortex-m7:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
       with:
@@ -1171,11 +1439,49 @@ jobs:
     - name: Check firmware size
       run: arm-none-eabi-size build_m7/auroraOS.elf
 
+    - name: Generate SHA256SUMS and build manifest
+      env:
+        BOARD_NAME: qemu_mps2_an500
+        BUILD_DIR: build_m7
+        CC_BIN: arm-none-eabi-gcc
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import hashlib, json, os, subprocess
+        from datetime import datetime, timezone
+
+        bdir = os.environ["BUILD_DIR"]
+        elf_path = os.path.join(bdir, "auroraOS.elf")
+        with open(elf_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(bdir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write(digest + "  auroraOS.elf" + chr(10))
+        try:
+            cc_ver = subprocess.check_output(
+                [os.environ["CC_BIN"], "--version"], text=True
+            ).splitlines()[0]
+        except Exception as exc:
+            cc_ver = "unavailable: " + str(exc)
+        manifest = {
+            "board": os.environ["BOARD_NAME"],
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "compiler_version": cc_ver,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "elf_sha256": digest,
+        }
+        with open(os.path.join(bdir, "build-manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.write(chr(10))
+        EOF
+
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: firmware-cortex-m7
-        path: build_m7/auroraOS.elf
+        path: |
+          build_m7/auroraOS.elf
+          build_m7/SHA256SUMS
+          build_m7/build-manifest.json
 
   # ══════════════════════════════════════════════════════════════════
   # Job 7c: Kconfig overlay matrix
@@ -1196,6 +1502,7 @@ jobs:
   kconfig-matrix:
     name: Kconfig (${{ matrix.board }} / ${{ matrix.preset }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -1275,6 +1582,7 @@ jobs:
   # ══════════════════════════════════════════════════════════════════
   sdk-template:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@v4
       with:
@@ -1305,6 +1613,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   firmware-size:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     needs: [build-lm3s6965, build-rv32, build-m0plus, build-miband8, build-aarch64, build-cortex-m7]
     permissions:
       contents: read
@@ -1397,17 +1706,26 @@ jobs:
         set -uo pipefail
         fail=0
         check() {
-          local board="$1" elf="$2" tool="$3"
+          local board="$1" elf="$2" tool="$3" req="${4:-}"
           if [ ! -f "$elf" ]; then
-            echo "::warning::size budget skipped for $board: $elf missing"
+            if [ "$req" = "--require-budget" ]; then
+              echo "::error::size budget enforced for $board but $elf is missing"
+              fail=1
+            else
+              echo "::warning::size budget skipped for $board: $elf missing"
+            fi
             return 0
           fi
-          python3 scripts/size_budget.py --board "$board" --elf "$elf" --size-cmd "$tool" || fail=1
+          if [ -n "$req" ]; then
+            python3 scripts/size_budget.py --board "$board" --elf "$elf" --size-cmd "$tool" "$req" || fail=1
+          else
+            python3 scripts/size_budget.py --board "$board" --elf "$elf" --size-cmd "$tool" || fail=1
+          fi
         }
-        check lm3s6965-qb    firmware/firmware-lm3s6965/auroraOS.elf  arm-none-eabi-size
-        check nucleo_l031k6  firmware/firmware-m0plus/auroraOS.elf    arm-none-eabi-size
-        check miband8        firmware/firmware-miband8/auroraOS.elf   arm-none-eabi-size
-        check qemu_mps2_an500 firmware/firmware-cortex-m7/auroraOS.elf arm-none-eabi-size
+        check lm3s6965-qb    firmware/firmware-lm3s6965/auroraOS.elf  arm-none-eabi-size --require-budget
+        check nucleo_l031k6  firmware/firmware-m0plus/auroraOS.elf    arm-none-eabi-size --require-budget
+        check miband8        firmware/firmware-miband8/auroraOS.elf   arm-none-eabi-size --require-budget
+        check qemu_mps2_an500 firmware/firmware-cortex-m7/auroraOS.elf arm-none-eabi-size --require-budget
         # rv32/aarch64 run entirely from RAM with no meaningful cap; the script
         # prints a notice and exits 0 when no budget is configured.
         check qemu_rv32_virt firmware/firmware-rv32/auroraOS.elf      riscv64-unknown-elf-size
@@ -1430,22 +1748,80 @@ jobs:
           });
 
   # ═══════════════════════════════════════════════════════════════════
-  # Job 9: Release (tag push or manual trigger)
+  # Job 9: Release (tag push on v* tags only)
   # ═══════════════════════════════════════════════════════════════════
   release:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    needs: [unit-tests, sanitize, tsan, static-analysis, cppcheck, clang-format, fuzzing, compliance-check, arch-layers, gitleaks, build-lm3s6965, build-rv32, build-m0plus, build-miband8, build-aarch64, build-cortex-m7, kconfig-matrix, sdk-template, coverage, firmware-size]
+    timeout-minutes: 20
+    needs: [unit-tests, compiler-warnings, compiler-warnings-host, sanitize, tsan, static-analysis, cppcheck, clang-format, fuzzing, compliance-check, arch-layers, gitleaks, build-lm3s6965, build-rv32, build-m0plus, build-miband8, build-aarch64, build-cortex-m7, kconfig-matrix, sdk-template, coverage, firmware-size]
     permissions:
       contents: write
+      actions: read
     steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+
     - uses: actions/download-artifact@v4
       with:
         path: firmware/
 
+    - name: Verify cross-workflow release gates
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: >-
+        python3 scripts/check_release_gates.py
+        --repo ${{ github.repository }} --sha ${{ github.sha }} --workflows driver_htl.yml
+
     - name: Extract tag name
       id: tag
       run: echo "TAG_NAME=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Build combined SHA256SUMS and build manifest
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import json, os, pathlib
+
+        root = pathlib.Path("firmware")
+        expected_artifacts = [
+            "firmware-lm3s6965", "firmware-rv32", "firmware-m0plus",
+            "firmware-miband8", "firmware-aarch64", "firmware-cortex-m7",
+        ]
+        combined_lines = []
+        manifests = []
+        for name in expected_artifacts:
+            sub = root / name
+            if not sub.is_dir():
+                raise SystemExit(f"missing firmware artifact directory {sub}")
+            sums = sub / "SHA256SUMS"
+            mf = sub / "build-manifest.json"
+            if sums.is_file():
+                for line in sums.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line:
+                        digest = line.split()[0]
+                        combined_lines.append(f"{digest}  {sub.name}/auroraOS.elf")
+            else:
+                raise SystemExit(f"missing SHA256SUMS in {sub}")
+            if mf.is_file():
+                m = json.loads(mf.read_text(encoding="utf-8"))
+                m["artifact_name"] = sub.name
+                manifests.append(m)
+            else:
+                raise SystemExit(f"missing build-manifest.json in {sub}")
+        pathlib.Path("SHA256SUMS").write_text(chr(10).join(combined_lines) + chr(10), encoding="utf-8")
+        combined_manifest = {
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "tag": os.environ.get("GITHUB_REF_NAME", ""),
+            "artifacts": manifests,
+        }
+        pathlib.Path("build-manifest.json").write_text(
+            json.dumps(combined_manifest, indent=2) + chr(10), encoding="utf-8"
+        )
+        print(chr(10).join(combined_lines))
+        EOF
 
     - name: Create Release
       uses: softprops/action-gh-release@v2
@@ -1460,6 +1836,8 @@ jobs:
           firmware/firmware-miband8/auroraOS.elf
           firmware/firmware-aarch64/auroraOS.elf
           firmware/firmware-cortex-m7/auroraOS.elf
+          SHA256SUMS
+          build-manifest.json
         body: |
           ## auroraOS ${{ steps.tag.outputs.TAG_NAME }}
 
@@ -1469,19 +1847,23 @@ jobs:
           - **Nucleo-L031K6 (Cortex-M0+)**: `firmware-m0plus/auroraOS.elf` — 64KB Flash
           - **MiBand 8 (Apollo3 M4F)**: `firmware-miband8/auroraOS.elf` — 576KB Flash
           - **QEMU MPS2+ AN500 (Cortex-M7)**: `firmware-cortex-m7/auroraOS.elf` — 4MB Flash
+          - **QEMU AArch64 (ARMv8-A)** *(EXPERIMENTAL)*: `firmware-aarch64/auroraOS.elf` — see experimental note below
+          - **Checksums & manifests**: `SHA256SUMS` and `build-manifest.json` (per-board files are also inside each firmware artifact)
+
+          > **Experimental target notice:** The AArch64 ELF (`firmware-aarch64/auroraOS.elf`) is an **experimental target**. Its QEMU serial assertion is currently non-blocking and in an observation period (`continue-on-error`), so this attachment is not gated on a passing AArch64 boot-banner check.
 
           ### Test Results
-          - Unit tests: 221 tests passing (GoogleTest / ctest)
+          - Unit tests: ${{ needs.unit-tests.outputs.test_count }} tests passing (GoogleTest / ctest)
           - Sanitizers: ASAN + UBSAN clean
           - Static Analysis: clang-tidy (reporting, high-signal checks) + cppcheck (blocking gate)
           - Fuzzing: 30s LibFuzzer run, no crash artifacts
           - HIL: QEMU boot verified
-
   # ═══════════════════════════════════════════════════════════════════
   # Job 7: Fuzzing (LibFuzzer)
   # ═══════════════════════════════════════════════════════════════════
   fuzzing:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     needs: unit-tests
     steps:
     - uses: actions/checkout@v4
@@ -1570,6 +1952,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   benchmark:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     needs: build-lm3s6965
     steps:
     - uses: actions/checkout@v4
@@ -1618,6 +2001,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   compliance-check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@v4
       with:
@@ -1637,7 +2021,6 @@ jobs:
       with:
         name: compliance-report
         path: compliance_report.txt
-      continue-on-error: true
 
   # ═══════════════════════════════════════════════════════════════════
   # Job: Architecture dependency direction  ★ BLOCKING GATE ★
@@ -1651,6 +2034,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   arch-layers:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@v4
       with:
@@ -1683,6 +2067,7 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   gitleaks:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write

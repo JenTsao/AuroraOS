@@ -23,7 +23,7 @@
   <img src="https://img.shields.io/badge/Storage-LittleFS%20%2B%20PhotonCache-purple.svg" alt="Storage">
   <img src="https://img.shields.io/badge/Script-Lua%205.4.6%20%7C%20QuickJS%20ES2023-yellow.svg" alt="Script">
   <img src="https://img.shields.io/badge/AI-February%20%7C%20LLM%20%2B%20Agent-blueviolet.svg" alt="AI">
-  <img src="https://img.shields.io/badge/Tests-984%20CTest-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/Tests-1008%20CTest-brightgreen.svg" alt="Tests">
   <img src="https://img.shields.io/badge/CI-33%20Jobs%20%2F%205%20Workflows-green.svg" alt="CI">
   <img src="https://img.shields.io/badge/License-CAOSL%20v2.0-blue.svg" alt="License">
   <img src="https://img.shields.io/badge/Stage-Alpha%20Prototype-lightgrey.svg" alt="Stage">
@@ -77,7 +77,7 @@ AuroraOS 是一个面向资源受限嵌入式终端的研究/开发型 AIOS 平�
 | 目标架构 | ARM Cortex-M0+ / M3 / M4F / M7 (Thumb-2 / ARMv7E-M)、RISC-V 32 (RV32IMAC)、ARMv8-A AArch64（实验性） |
 | 支持板级（6 个） | TI `lm3s6965-qb` (Cortex-M3, QEMU 主仿真平台)、`qemu_rv32_virt` (RV32IMAC, QEMU + virtio)、`qemu_mps2_an500` (Cortex-M7 + FPv5-SP, QEMU + 大内存 AI/Agent 平台)、ST `nucleo_l031k6` (Cortex-M0+, 编译/体积门禁，待真机 HIL)、小米手环 8 `miband8` (Apollo3 M4F, 编译/体积门禁，待真机 HIL)、`qemu_aarch64_virt` (ARMv8-A, 实验性) |
 | 构建系统 | CMake (`>= 3.20`, 严格 ISO C++17) + Kconfig（configure 阶段自动生成至构建目录，支持 `AURORA_KCONFIG_OVERLAY`） |
-| 主机测试 | 1002 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **1003 项 CTest** |
+| 主机测试 | 1007 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **1008 项 CTest** |
 | CI/CD | GitHub Actions — **5 个工作流共 33 个 Job**（`build.yml` 25 + `driver_htl.yml` 5 + `codeql.yml` 1 + `fuzz-nightly.yml` 1 + `perf.yml` 1；QEMU 串口断言内置于 4 个 QEMU 构建 Job，HIL 均为 QEMU 仿真验证） |
 | 开发语言 | C++17（内核 / 子系统 / UI / AI）+ C（驱动 / lwIP / Lua / QuickJS / NimBLE / LittleFS）+ ARM / RISC-V / AArch64 Assembly |
 | 第三方依赖 | lwIP 2.1.3 · Lua 5.4.6 · LittleFS 2.11.3 (git submodule) · QuickJS 2024-01-13 · Apache NimBLE (git submodule + `3rdparty/nimble_port`) · ed25519 · GoogleTest v1.17.0（仅 host 测试，FetchContent 引入） |
@@ -94,7 +94,7 @@ AuroraOS 是一个面向资源受限嵌入式终端的研究/开发型 AIOS 平�
 | [DOCS/security/README.md](DOCS/security/README.md) | 安全架构与能力隔离说明 |
 | [DOCS/tutorials/README.md](DOCS/tutorials/README.md) | 开发教程 |
 | [DOCS/项目完成度评估.md](DOCS/项目完成度评估.md) | 2026-11-21 三维交叉核查完成度评估、验证边界与主要缺口 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) / [SECURITY.md](SECURITY.md) | 贡献流程与安全漏洞上报策略 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) / [SECURITY.md](SECURITY.md) / [KNOWN_ISSUES.md](DOCS/KNOWN_ISSUES.md) | 贡献流程（含缺陷 ID 引用规范）、安全漏洞上报策略与已知问题台账（`KI-xxx`） |
 
 ### 设计参考
 
@@ -159,7 +159,7 @@ AuroraOS/
 ├── experimental/         # 实验性研究代码 (GUIX, NFC, 虚拟相机/SoftGPU 设备, WiFi 驱动；稳定代码对 experimental/ 零引用)
 ├── config/               # 构建配置 (kconfig.cmake, 工具链, 链接脚本, 分区表, size_budget.json, presets/, warning_baseline/)
 ├── scripts/              # 自动化脚本 (genconfig.py, qemu_log_check.py, check_arch_layers.py, size_budget.py, warning_gate.py, gen_font.py, llm_proxy.py, hil/htl runner)
-├── tests/                # 验证套件 (1002 个 GoogleTest + SdkContractSync = 1003 项 CTest, 微基准 tests/bench/, LibFuzzer 靶子)
+├── tests/                # 验证套件 (1007 个 GoogleTest + SdkContractSync = 1008 项 CTest, 微基准 tests/bench/, LibFuzzer 靶子)
 ├── 3rdparty/             # 第三方依赖 (lwIP, Lua, LittleFS, QuickJS, NimBLE, ed25519；nimble_port 为本地适配层)
 ├── DOCS/                 # 架构/移植/硬件/安全/教程文档与项目完成度评估
 ├── .github/workflows/    # GitHub Actions CI 配置 (5 个工作流，33 个 Job)
@@ -198,7 +198,7 @@ AuroraOS/
 | `experimental/` | 实验性 | 探索性研究代码 | GUIX、NFC、虚拟相机/SoftGPU 设备、WiFi 驱动；`NotificationCenter` 与 `BleManager` 已毕业迁入 `services/`，**稳定代码对 `experimental/` 零引用**（`check_arch_layers.py` 门禁保障） |
 | `config/` | 构建配置 | Kconfig/工具链/预算/基线 | `kconfig.cmake`、各架构工具链与链接脚本、分区表、`size_budget.json`、4 份 `presets/*.config`、编译器告警基线 `warning_baseline/`；生成产物输出至构建目录，不入 git |
 | `scripts/` | 工具脚本 | 构建、门禁与代理脚本 | `genconfig.py`、`qemu_log_check.py`、`check_arch_layers.py`、`size_budget.py`、`warning_gate.py`、`verify_boot_image.py`、`gen_font.py`、`llm_proxy.py`、`hil_runner.py`、`driver_htl_runner.py`、`benchmark_runner.py` |
-| `tests/` | 测试 | 宿主机验证与基准 | 1002 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（ctest 共 **1003** 项）、微基准 `tests/bench/`、LibFuzzer 靶子 `tests/fuzzing/` |
+| `tests/` | 测试 | 宿主机验证与基准 | 1007 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（ctest 共 **1008** 项）、微基准 `tests/bench/`、LibFuzzer 靶子 `tests/fuzzing/` |
 | `3rdparty/` | 第三方依赖 | 外部库与本地端口 | lwIP 2.1.3、Lua 5.4.6、LittleFS 2.11.3 (submodule)、QuickJS 2024-01-13、Apache NimBLE (submodule)、ed25519；`nimble_port/` 为本地 NimBLE 适配层（含 NPL 原子接口）；vendor 源码不手工修改 |
 
 ---
@@ -285,7 +285,7 @@ AuroraOS/
 | 实验性 | GUIX 图形框架 (`experimental/guix/`) | 🚧 | 窗口合成器 + 多态窗口 + 脏矩形差量合并 + 2D 光栅化原语 + Widget 控件树；仅参与 Host 测试编译，未入固件 |
 | 实验性 | NFC 卡模拟 / WiFi 驱动 (`experimental/`) | 🚧 | NFC 控制器抽象与 WiFi 驱动 (RTL8187L/RTL8812AU) 均已实现并通过 Host 编译/测试，缺物理硬件实测 |
 | 实验性 | SoftGPU (`experimental/drivers/gpu/soft_gpu_device.cpp`) | ❌ | `experimental/` 扩展设备仅参与 Host 测试、无固件构建目标；稳定版软 GPU `drivers/gpu/soft_gpu.cpp` 已编入固件 |
-| 工程 | 主机单元测试 (`tests/`) | ✅ | **1002 个 GoogleTest + `SdkContractSync` = 1003 项 CTest**（覆盖内核调度/同步/IPC/CSpace/内存、VFS/LittleFS/PhotonCache、网络分层/防火墙/扫描器/BLE/SoftBus、NIDS/HIDS/响应、UI/字体/高斯模糊/浮层、Lua/QuickJS、February 端侧/SoftBus/LLM/Agent、RTC/闹钟/RF/安全负向与实验模块，`ctest -R February` 可单独运行） |
+| 工程 | 主机单元测试 (`tests/`) | ✅ | **1007 个 GoogleTest + `SdkContractSync` = 1008 项 CTest**（覆盖内核调度/同步/IPC/CSpace/内存、VFS/LittleFS/PhotonCache、网络分层/防火墙/扫描器/BLE/SoftBus、NIDS/HIDS/响应、UI/字体/高斯模糊/浮层、Lua/QuickJS、February 端侧/SoftBus/LLM/Agent、RTC/闹钟/RF/安全负向与实验模块，`ctest -R February` 可单独运行） |
 | 工程 | CI/CD (GitHub Actions) | ✅ | **33 Jobs / 5 Workflows**：`build.yml` (25) + `driver_htl.yml` (5) + `codeql.yml` (1) + `fuzz-nightly.yml` (1) + `perf.yml` (1)；含 6 目标固件构建、QEMU 串口断言与仿真 HIL、ASAN/UBSAN/TSAN、clang-tidy/cppcheck/CodeQL、告警棘轮、大小预算、Kconfig 矩阵、架构依赖扫描与 gitleaks |
 | 工程 | 性能度量 Metrics (DWT) | ✅ | DWT 采样 + QEMU 基准测试套件 (`scripts/benchmark_runner.py`) + 宿主机微基准 (`tests/bench/`) |
 
@@ -424,21 +424,37 @@ qemu-system-aarch64 -M virt -cpu cortex-a53 -nographic -kernel build_aarch64/aur
 
 ### 🧪 构建并运行主机单元测试
 
+跨平台命令（PowerShell / cmd / bash 均可；先构建再跑测试，避免旧二进制假绿）：
+
 ```bash
 cmake -S tests -B build_tests -DCMAKE_BUILD_TYPE=Debug
-cmake --build build_tests -j
+cmake --build build_tests --parallel
 ctest --test-dir build_tests --output-on-failure
+python scripts/check_syscall_abi.py
 
 # 按模块筛选（示例：仅运行 February AI / LLM / Agent 相关测试）
 ctest --test-dir build_tests -R February --output-on-failure
+
+# 可选：测试生产 OTA 验签配置（默认 host 构建为 mock OTA 开发模式 ON）
+cmake -S tests -B build_tests_ota -DCMAKE_BUILD_TYPE=Debug -DAURORA_HOST_OTA_DEV_MODE=OFF
+cmake --build build_tests_ota --parallel
+ctest --test-dir build_tests_ota --output-on-failure
 ```
 
-本地门禁脚本自检（不依赖固件构建）：
+> Windows 提示：未安装 Visual Studio 且使用 MinGW 时，请在 configure 命令追加 `-G Ninja`（并确保 `ninja` 与 MinGW `gcc`/`g++` 在 `PATH`），否则 CMake 默认选 `NMake Makefiles` 会因找不到 `nmake` 失败。
+
+本地门禁脚本自检与合规检查（不依赖固件构建）：
 
 ```bash
 python scripts/size_budget.py --self-test
 python scripts/verify_boot_image.py --self-test
 python scripts/warning_gate.py --self-test
+python scripts/check_compliance.py --self-test
+python scripts/check_compliance.py
+python scripts/qemu_log_check.py --self-test
+python scripts/driver_htl_runner.py --self-test
+python scripts/check_release_gates.py --self-test
+python scripts/check_syscall_abi.py --self-test
 ```
 
 ### 🚀 构建并运行主机性能基准
@@ -452,6 +468,16 @@ cmake --build build_perf -j
 ```
 
 覆盖调度器就绪队列/选路、IPC 收发与 call/reply、capability 查找、TLSF 堆分配；输出每操作中位耗时（ns/op）与 ops/sec。CI 的 `perf-bench` job 会将 CSV 写入 job summary 并上传 artifact，首版不设硬性阈值。
+
+### 🐳 使用 Docker 构建环境
+
+`Dockerfile` 基于 `ubuntu:24.04`（与 CI runner 版本一致），通过独立 Python venv 安装锁定版本的 `requirements.txt`（`kconfiglib==14.1.0`、`pexpect==4.9.0`、`gcovr==8.9`），并内置 ARM/RV32(picolibc)/AArch64 交叉工具链与 QEMU：
+
+```bash
+docker build -t auroraos-dev .
+docker run --rm -it -v "${PWD}:/workspace" -w /workspace auroraos-dev bash
+# 容器内可执行 cmake -S tests ... 或固件 cmake -S . -B build ... 配置与构建
+```
 
 ### ⚙️ 持续集成流水线 (CI/CD 33 Jobs / 5 Workflows)
 
@@ -467,7 +493,7 @@ GitHub Actions 共有 **5 个工作流文件、33 个独立 Job**（主工作流
 | | `build-cortex-m7` | QEMU MPS2+ AN500 (Cortex-M7, ARMv7E-M + FPv5-SP) 编译 + QEMU 串口断言 | 阻塞门禁 |
 | | `kconfig-matrix` | Kconfig 覆盖矩阵：LM3S6965 `net-off`、MPS2 AN500 `lua-on`、MiBand 8 `no-quickjs` 逐项校验并编译 | 阻塞门禁 |
 | | `sdk-template` | 使用 `arm-none-eabi` 编译并链接 `sdk/template`，验证 SDK 契约头自包含 | 阻塞门禁 |
-| **质量与安全** (`build.yml` / `codeql.yml`) | `unit-tests` | 983 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（`ctest` 共 984 项） | 阻塞门禁 |
+| **质量与安全** (`build.yml` / `codeql.yml`) | `unit-tests` | 1007 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（`ctest` 共 1008 项）+ `check_syscall_abi.py` 桩/真 ABI 一致性校验；归档 JUnit XML 与 CTest 日志 | 阻塞门禁 |
 | | `unit-tests-32bit` | `-m32` ILP32 主机测试构建与运行，捕获 32 位指针/`size_t` 截断与移位缺陷（`continue-on-error: true`） | 观察期 |
 | | `sanitize` | ASAN (AddressSanitizer) + UBSAN 运行时内存安全检查 | 阻塞门禁 |
 | | `tsan` | ThreadSanitizer 并发数据竞争检测（调度器 / IPC / 互斥 PIP，`setarch -R` 规避 ASLR 冲突） | 阻塞门禁 |
@@ -478,20 +504,20 @@ GitHub Actions 共有 **5 个工作流文件、33 个独立 Job**（主工作流
 | | `compiler-warnings` | 6 板级 `-Wall -Wextra` 全量编译，`scripts/warning_gate.py` 对照 `config/warning_baseline/<board>.txt` 告警棘轮（4/6 板已设基线，rv32/aarch64 暂为报告模式） | 阻塞门禁（已设基线）/ 报告归档 |
 | | `compiler-warnings-host` | 主机测试 `-Wall -Wextra` 编译（不排除 `tests/`），按平台匹配 `host-tests-Linux.txt` / `host-tests-Windows.txt` 基线 | 阻塞门禁 |
 | | `gitleaks` | 全历史密钥/凭据泄漏扫描（默认规则 + `.gitleaks.toml`） | 阻塞门禁 |
-| **度量与规范** (`build.yml` / `fuzz-nightly.yml` / `perf.yml`) | `coverage` | `gcovr` 覆盖率报告 + 行覆盖率 ratchet（当前 `COVERAGE_MIN_LINE=0.0`，暂为报告归档） | 报告归档 |
+| **度量与规范** (`build.yml` / `fuzz-nightly.yml` / `perf.yml`) | `coverage` | `gcovr` 覆盖率报告（归档 XML + JUnit/测试日志）+ 行覆盖率棘轮 `COVERAGE_MIN_LINE=69.0`（本地实测基线约 70.1%，回退即失败） | 阻塞门禁（棘轮已激活） |
 | | `fuzzing` | LibFuzzer PR 冒烟：单进程 4 路分发 vfs/net/ipc/elf 靶子，30s 崩溃/OOM/超时即失败 | 阻塞门禁 |
 | | `fuzz` (`fuzz-nightly.yml`) | 夜间长跑（每日 03:17 UTC + 手动触发）：4 harness 并行各 600s，corpus 跨运行缓存（裁剪至 20000 单元） | 阻塞门禁（夜间） |
 | | `benchmark` | QEMU 中运行基准负载，自动化提取 ProcFS 延迟生成报告 | 报告归档 |
 | | `perf-bench` (`perf.yml`) | 主机微基准（调度/IPC/CSpace/TLSF `ns/op`），CSV 写入 summary 并上传 artifact | 报告归档 |
 | | `firmware-size` | 按 [config/size_budget.json](config/size_budget.json) 检查 4 个板级 Flash/RAM 硬限与 text/data/bss 棘轮（rv32/aarch64 暂无预算条目） | 阻塞门禁 |
-| | `compliance-check` | 运行 `scripts/check_compliance.py`（当前无 `compliance_baseline.md` 文件时打印 INFO 并自动跳过） | 条件门禁（当前跳过） |
+| | `compliance-check` | 运行 `scripts/check_compliance.py`（基线 `DOCS/compliance_baseline.md` 已恢复：缺基线默认失败，`test_count_min` 按 CTest/源码真实计数核对下限 950） | 阻塞门禁 |
 | | `arch-layers` | `scripts/check_arch_layers.py` 校验 `AGENTS.md` 禁止的反向依赖与 include 环（例外记录于白名单并注明理由） | 阻塞门禁 |
 | **驱动专项** (`driver_htl.yml`) | `driver-host-sanitizers` | 驱动/HAL/板级变更触发：主机驱动单元与集成测试 + ASAN/UBSAN | 路径触发门禁 |
 | | `driver-concurrency-tsan` | 触摸/传感器/竞态专项并发测试 + TSAN | 路径触发门禁 |
 | | `driver-htl-qemu-arm` | ARM Cortex-M3 (LM3S6965) QEMU 下运行 `scripts/driver_htl_runner.py` 仿真 HTL 回归 | 路径触发门禁 |
 | | `driver-htl-qemu-rv32` | RISC-V RV32 (QEMU Virt) 下运行 `scripts/driver_htl_runner.py` 仿真 HTL 回归 | 路径触发门禁 |
 | | `driver-abi-compliance` | 驱动 ABI 与接口规范检查 | 路径触发门禁 |
-| **发布** (`build.yml`) | `release` | Git Tag (`v*`) 或手动触发打包全目标固件与 Release（依赖全部阻塞门禁通过） | 自动化发布 |
+| **发布** (`build.yml`) | `release` | 仅 Git Tag (`v*`) 触发打包全目标固件与 Release（`needs` 含 `compiler-warnings` 系列共 22 项前置门禁，并用 `scripts/check_release_gates.py` 校验同 commit 的 `driver_htl` 运行成功；随附 `SHA256SUMS` 与 `build-manifest.json`，测试数动态读取） | 自动化发布 |
 
 ---
 
@@ -835,7 +861,7 @@ GUIX 自底向上由 **窗口合成器 (Compositor)**、**多态窗口 (Window)*
 - 🚧 **生产安全基线收口**：剥离板级默认的 `CONFIG_OTA_DEV_MODE=1` 与 `DEBUG_BYPASS_SOFTBUS_KEY`（改为显式开发开关），为 MiBand 补齐生产安全启动链与每设备密钥流程。
 - 🚧 **用户态与服务隔离深化**：将内置应用逐步迁往 `TaskPrivilege::User` + 能力化系统调用，把 `services/` 从同地址空间线程推向独立隔离域。
 - 🚧 **板级能力与协议补齐**：在 `virtio-blk` 上挂载 LittleFS；将 `virtio-net` 接入防火墙/包捕获过滤链；为外接 LLM 探索可选嵌入式 TLS 传输（摆脱本地代理依赖）；接入物理 USB 硬件验证 WiFi/WirelessIDS 与摄像头固件接线。
-- 🚧 **CI 质量门禁收口**：设定正数 `COVERAGE_MIN_LINE` 覆盖率棘轮基线；将 `unit-tests-32bit` 转阻塞门禁；补齐 `qemu_rv32_virt` / `qemu_aarch64_virt` 的大小预算与告警基线。
+- 🚧 **CI 质量门禁收口**：行覆盖率棘轮已激活（`COVERAGE_MIN_LINE=69.0`），后续随覆盖率提升上调阈值；将 `unit-tests-32bit` 转阻塞门禁；补齐 `qemu_rv32_virt` / `qemu_aarch64_virt` 的大小预算与告警基线（补齐后告警门禁 `require_baseline` 与体积门禁 `--require-budget` 已就绪）。
 
 ---
 
@@ -895,6 +921,9 @@ AI 子系统以 **February** 为代号完成三阶段演进并合并入主线：
 
 ### 2026-12-19 · February 外接大模型 API、高权限系统 Agent 与 NimBLE NPL 原子适配
 新增零堆 OpenAI 兼容外接 LLM API 客户端（嵌套感知 JSON 编解码、lwIP HTTP/1.1 + UART/BLE CRC32 帧代理传输 + 零依赖本地 TLS 代理 `scripts/llm_proxy.py`）与能力门控高权限系统 Agent（16 个内置系统工具、`AgentCap` + `CSpace` 权限控制、高危二段确认、`AuditEngine` 审计闭环、`aurorash` `ai`/`agent` 命令与 `mps2-an500-llm-agent.config` 预设）；加固 `DistributedSoftBus` `0xFB02` 意图帧 HMAC-SHA256 验签与防重放；补齐 `3rdparty/nimble_port/npl_auroraos/` 的 NimBLE >= 1.11 `ble_npl_atomic_*` 原子接口。主机测试规模达 **983 个 GoogleTest + `SdkContractSync` = 984 项 CTest**。
+
+### 2026-12-25 · 测试门禁与缺陷追溯闭环加固
+依据测试系统全面审查修复测试体系关键缺口：恢复 `DOCS/KNOWN_ISSUES.md` 与 `DOCS/compliance_baseline.md`（`compliance-check` 转真实阻塞门禁并核对测试数下限）；`release.needs` 补入全量告警门禁并限制仅 `v*` tag 发布；接入桩/真实 `syscall` ABI 契约检查（`check_syscall_abi.py`）与 CI 跨工作流发布门禁校验（`check_release_gates.py`）；激活行覆盖率棘轮（`COVERAGE_MIN_LINE=69.0`）与 `--require-baseline`/`--require-budget` 防基线删除保护；CI 全量归档 JUnit XML/CTest 日志并为固件生成 `SHA256SUMS` 与 `build-manifest.json`，全部 Job 补齐超时与最小权限；Dockerfile 对齐 `ubuntu:24.04` 与 CI 工具链并锁定 Python 依赖。补强 HCI UART、动态表盘、ELF 重定位、页分配器边界与调度空指针测试断言，主机测试达 **1007 个 GoogleTest + `SdkContractSync` = 1008 项 CTest**。
 
 > 时间线记录各阶段核心演进里程碑；中间大量缺陷修复与样式/CI 维护提交未逐条单列。
 

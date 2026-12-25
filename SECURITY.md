@@ -10,7 +10,7 @@ Currently, AuroraOS is in an early development phase (Cycle 0/1) and is not yet 
 
 If you discover a security vulnerability within AuroraOS, please do not disclose it publicly.
 
-1. Send an email to the security team (placeholder: security@auroraos.org).
+1. Report it privately through GitHub Private Vulnerability Reporting: [New security advisory](https://github.com/JenTsao/AuroraOS/security/advisories/new). Do not open a public issue for a security vulnerability.
 2. Include a detailed description of the vulnerability, steps to reproduce, and potential impact.
 3. We will acknowledge receipt of your report within 48 hours and provide an estimated timeline for resolution.
 

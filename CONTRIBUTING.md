@@ -4,12 +4,11 @@ Welcome to the AuroraOS project! This document outlines the contribution guideli
 
 ## 1. Branching Model
 
-We follow a structured branching model:
-- `main`: The stable branch, representing the latest release.
-- `develop`: The main integration branch for the next release.
-- `feature/*`: For developing new features. Branch off from `develop` and merge back into `develop`.
-- `bugfix/*`: For fixing bugs in `develop` or `main`.
-- `release/*`: For release preparation.
+AuroraOS uses `main` as the single long-lived integration branch (there is no separate `develop` branch):
+- `main`: The main integration and stable branch, representing the latest release-ready state.
+- `feature/*`: For developing new features. Branch off from `main` and merge back into `main` via pull request.
+- `bugfix/*`: For fixing bugs. Branch off from `main` and merge back into `main` via pull request.
+- `release/*`: For release preparation. Branch off from `main`; release tags (`v*`) are pushed only on `main` (or release commits merged back into `main`).
 
 ## 2. Commit Message Convention
 
@@ -30,20 +29,48 @@ Commits must follow the Conventional Commits format to clearly describe the chan
 - `test`: Adding missing tests or correcting existing tests
 - `chore`: Changes to the build process or auxiliary tools and libraries
 
+**Defect traceability for `fix` commits (mandatory):**
+- Every `fix` commit MUST reference its defect/issue identifier in the commit body or footer — either a GitHub issue trailer such as `Fixes #123` / `Closes #123` (or `Refs: #123` when partial) or a defect-ledger ID such as `Refs: KI-xxx` / `Refs: DS-xx`.
+- The commit body (or PR description linked to the commit) MUST name the regression test(s) covering the fix (test name and file path, e.g. `KernelBugfixTest.IpcTimeout` in `tests/unit/test_kernel_bugfixes.cpp`) and report the test command/result actually run.
+- Do not create unreferenced `TEMP` / `TEMP-DIAG` diagnostic commits without an issue/ledger reference and a tracked plan to clean them up.
+- **Security bugs:** never file a public issue for a security vulnerability. Report it privately via GitHub Private Vulnerability Reporting: <https://github.com/JenTsao/AuroraOS/security/advisories/new> (see `SECURITY.md`).
+
 **Example:**
-- `fix(ipc): fix message size check` (Correct)
-- `Update code` (Incorrect)
+```
+fix(ipc): fix message size check
+
+Reject oversized IPC payloads before copying into the sender buffer.
+
+Fixes #123
+Test: IpcMessageSizeTest.RejectsOversizedPayload (tests/unit/test_ipc.cpp)
+```
+- `fix(ipc): fix message size check` with `Fixes #123` and regression test reference (Correct)
+- `Update code` or `fix(ipc): fix crash` with no defect ID and no regression test (Incorrect)
 
 ## 3. Pull Request Process
 
 1. Ensure your code strictly follows the coding standards.
-2. Add or update tests for your changes.
+2. Add or update tests for your changes. Every bug-fix PR must include a regression test that fails before the fix and passes after it.
 3. Update relevant documentation (e.g., `ARCHITECTURE.md`, `README.md`).
-4. Submit a PR against the `develop` branch.
-5. The PR must pass CI checks (builds, static analysis, tests).
-6. Required code review focusing on:
+4. Submit a PR against the `main` branch using `.github/PULL_REQUEST_TEMPLATE.md`.
+5. Fill out the PR template completely:
+   - Change type and linked defect IDs (`Fixes #123` or `Refs: KI-xxx` / `DS-xx`) — mandatory for `fix` PRs.
+   - Regression test names and paths added/updated.
+   - Verification evidence: the exact `ctest` / script commands actually executed and their results (do not claim tests you did not run).
+6. The PR must pass CI checks (builds, warning gates, static analysis, tests). Do not merge with failing required checks.
+7. **Required status checks for branch protection (`main`):** branch protection rules live in GitHub repository settings rather than YAML, so maintainers MUST configure required status checks to block PR merges on both same-workflow and cross-workflow failures. Recommended required checks (job IDs and their check display names):
+   - `build.yml`: `unit-tests`, `compiler-warnings` (matrix checks `Warnings (<board>)`), `compiler-warnings-host` (display name `Warnings (host tests)`), `cppcheck`, `clang-format`, `kconfig-matrix`, `sdk-template`, `firmware-size`, `arch-layers`, `gitleaks`, `build-lm3s6965`, `build-rv32`, `build-cortex-m7` (`compliance-check` only once its baseline gate is non-vacuous).
+   - `driver_htl.yml` (cross-workflow gates — must be required so driver/HAL/board PRs cannot bypass them):
+     - `driver-host-sanitizers` (display name `Driver Host Tests (ASAN + UBSAN)`)
+     - `driver-concurrency-tsan` (display name `Driver Concurrency & Race Tests (TSAN)`)
+     - `driver-htl-qemu-arm` (display name `Driver HTL / HIL - ARM Cortex-M3 (QEMU)`)
+     - `driver-htl-qemu-rv32` (display name `Driver HTL / HIL - RISC-V RV32 (QEMU)`)
+     - `driver-abi-compliance` (display name `Driver ABI & Architecture Compliance`)
+   - `codeql.yml`: `codeql` (display name `CodeQL C/C++ (cross-file dataflow)`).
+   - Note: matrix jobs report under their expanded matrix `name:` (e.g. `Warnings (lm3s6965-qb)`); select each matrix check (or use a non-matrix aggregate gate) when configuring branch protection rules.
+8. Required code review focusing on:
    - Architecture impact
-   - Security impact
+   - Security impact (capability and memory-isolation invariants)
    - Performance impact
    - Test coverage
    - Documentation synchronization
