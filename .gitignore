@@ -101,3 +101,8 @@ research_report_kernel_standalone_release.md
 DOCS/AuroraOS_QEMU适配候选清单.md
 DOCS/BlueOS内核蒸馏与AuroraOS对照.md
 research_report_auroraos_project_hygiene.md
+AuroraOS软著申报操作手册.md
+软著材料输出/
+research_report_auroraos_real_hardware_readiness.md
+软著用户手册生成脚本.py
+软著源码提取脚本.py
