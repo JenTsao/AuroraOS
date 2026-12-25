@@ -321,12 +321,12 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
     case 0b000: // AP_NO_ACCESS
         rwx = 0u;
         break;
-    case 0b001: // AP_PRIV_RW
-    case 0b011: // AP_ALL_RW
+    case 0b001:       // AP_PRIV_RW
+    case 0b011:       // AP_ALL_RW
         rwx = 0b111u; // R|W|X (X cleared below if execute_never)
         break;
-    case 0b101: // AP_PRIV_RO
-    case 0b110: // AP_ALL_RO
+    case 0b101:       // AP_PRIV_RO
+    case 0b110:       // AP_ALL_RO
         rwx = 0b101u; // R|X
         break;
     default:
@@ -334,7 +334,7 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
         break;
     }
     if (r.execute_never)
-        rwx &= ~0x4u; // 清除 X 位
+        rwx &= ~0x4u;                                                   // 清除 X 位
     const uint8_t mode_a = (r.size_pow2 >= 3u) ? (3u << 3) : (2u << 3); // NAPOT vs NA4
     uint8_t cfg = mode_a | rwx;
     _pmp_set_cfg(idx, cfg);

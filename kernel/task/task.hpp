@@ -781,11 +781,9 @@ public:
             }
 
             // ── 一级兜底：若帧感知拦截了所有优先级（含当前低优任务自身被拦截或已阻塞），退回到 Idle ──
-            const bool current_disallowed =
-                !found_allowed &&
-                !frame_scheduler_is_task_allowed(static_cast<uint8_t>(tasks[current_task_id].scheduler.current_priority));
-            if (!found_allowed &&
-                (tasks[current_task_id].scheduler.state != TaskState::Ready || current_disallowed)) {
+            const bool current_disallowed = !found_allowed && !frame_scheduler_is_task_allowed(static_cast<uint8_t>(
+                                                                  tasks[current_task_id].scheduler.current_priority));
+            if (!found_allowed && (tasks[current_task_id].scheduler.state != TaskState::Ready || current_disallowed)) {
                 const int32_t idle_head = ready_head[0];
                 if ((ready_bitmask & (1u << 0)) && idle_head >= 0 && static_cast<uint32_t>(idle_head) < task_count &&
                     tasks[idle_head].scheduler.state == TaskState::Ready) {
@@ -886,8 +884,7 @@ public:
         }
         // 转换 ms → ticks，向上取整避免 sleep_ms(1) 在低 tick 频率下变成 0 tick，并饱和防 32 位回绕
         uint64_t ticks64 = (static_cast<uint64_t>(ms) * TICK_RATE_HZ + 999u) / 1000u;
-        current->scheduler.sleep_ticks =
-            (ticks64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : static_cast<uint32_t>(ticks64);
+        current->scheduler.sleep_ticks = (ticks64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : static_cast<uint32_t>(ticks64);
         set_task_state(current->scheduler.id, TaskState::Sleeping);
         schedule(); // 状态更新后立即让出 CPU
     }
@@ -948,11 +945,10 @@ public:
         uint32_t min_ticks = 0xFFFFFFFF; // 初始设为无限大
 
         for (uint32_t i = 0; i < task_count; i++) {
-            const bool is_timed_waiter =
-                (tasks[i].scheduler.state == TaskState::Sleeping) ||
-                (tasks[i].ipc.state == auroraos::kernel::IpcState::Sending ||
-                 tasks[i].ipc.state == auroraos::kernel::IpcState::Receiving ||
-                 tasks[i].ipc.state == auroraos::kernel::IpcState::ReplyBlocked);
+            const bool is_timed_waiter = (tasks[i].scheduler.state == TaskState::Sleeping) ||
+                                         (tasks[i].ipc.state == auroraos::kernel::IpcState::Sending ||
+                                          tasks[i].ipc.state == auroraos::kernel::IpcState::Receiving ||
+                                          tasks[i].ipc.state == auroraos::kernel::IpcState::ReplyBlocked);
             if (is_timed_waiter && tasks[i].scheduler.sleep_ticks > 0 && tasks[i].scheduler.sleep_ticks < min_ticks) {
                 min_ticks = tasks[i].scheduler.sleep_ticks;
             }
@@ -1046,7 +1042,8 @@ public:
             if (t.ipc.state == auroraos::kernel::IpcState::ReplyBlocked && t.ipc.receiver_id == tcb->scheduler.id &&
                 t.ipc.waiting_endpoint != nullptr) {
                 t.ipc.waiting_endpoint->cancel_waiter(&t, auroraos::kernel::IpcStatus::ReceiverDead);
-            } else if (t.ipc.state == auroraos::kernel::IpcState::AwaitReply && t.ipc.receiver_id == tcb->scheduler.id) {
+            } else if (t.ipc.state == auroraos::kernel::IpcState::AwaitReply &&
+                       t.ipc.receiver_id == tcb->scheduler.id) {
                 t.ipc.state = auroraos::kernel::IpcState::Ready;
                 t.ipc.status = auroraos::kernel::IpcStatus::ReceiverDead;
                 t.ipc.reply_buf = nullptr;

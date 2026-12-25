@@ -434,9 +434,8 @@ void SyscallDispatcher::handle_ipc_call(InterruptFrame* frame) {
         // 饱和换算：TICK_RATE_HZ > 1000 时有限超时最多夹取到 IPC_TIMEOUT_INFINITE - 1，
         // 避免有限超时被静默转换成无限等待。
         uint64_t ticks64 = (static_cast<uint64_t>(timeout_ms) * Scheduler::TICK_RATE_HZ + 999u) / 1000u;
-        timeout_ticks = (ticks64 >= static_cast<uint64_t>(IPC_TIMEOUT_INFINITE))
-                            ? (IPC_TIMEOUT_INFINITE - 1u)
-                            : static_cast<uint32_t>(ticks64);
+        timeout_ticks = (ticks64 >= static_cast<uint64_t>(IPC_TIMEOUT_INFINITE)) ? (IPC_TIMEOUT_INFINITE - 1u)
+                                                                                 : static_cast<uint32_t>(ticks64);
     }
 
     int res = KernelIpc::sys_ipc_call(cur, cap_id, msg, len, reply_buf, max_reply_len, timeout_ticks);

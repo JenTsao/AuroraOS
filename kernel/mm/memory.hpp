@@ -46,9 +46,8 @@ private:
     static constexpr int FL_INDEX_COUNT = (FL_INDEX_MAX - FL_INDEX_SHIFT + 1);
     static constexpr size_t SMALL_BLOCK_SIZE = 1u << FL_INDEX_SHIFT;
     // 最大可精确表示并向上取整而不越出最高 FL/SL 桶的块总大小（含 BlockHeader）
-    static constexpr size_t MAX_TLSF_BLOCK_SIZE =
-        (static_cast<size_t>(1) << (FL_INDEX_MAX + 1)) -
-        (static_cast<size_t>(1) << (FL_INDEX_MAX - SL_INDEX_COUNT_LOG2));
+    static constexpr size_t MAX_TLSF_BLOCK_SIZE = (static_cast<size_t>(1) << (FL_INDEX_MAX + 1)) -
+                                                  (static_cast<size_t>(1) << (FL_INDEX_MAX - SL_INDEX_COUNT_LOG2));
 
     // TLSF 位图与二维空闲链表数组
     uint32_t fl_bitmap = 0;

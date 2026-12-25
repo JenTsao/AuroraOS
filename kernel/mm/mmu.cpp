@@ -148,7 +148,7 @@ bool is_valid_user_va_range(uintptr_t vaddr, size_t size) noexcept {
         return false;
     }
     auto overlaps = [&](uint64_t r_start, uint64_t r_end) noexcept {
-        return static_cast<uint64_t>(vaddr) < r_end && static_cast<uint64_t>(end) > r_start;
+        return static_cast<uint64_t>(vaddr)<r_end&& static_cast<uint64_t>(end)> r_start;
     };
     if (overlaps(0x08000000ULL, 0x0B000000ULL)) {
         return false;
@@ -159,8 +159,7 @@ bool is_valid_user_va_range(uintptr_t vaddr, size_t size) noexcept {
 #else
         128ULL * 1024 * 1024;
 #endif
-    if (overlaps(static_cast<uint64_t>(KERNEL_RAM_BASE),
-                 static_cast<uint64_t>(KERNEL_RAM_BASE) + kKernelRamSize)) {
+    if (overlaps(static_cast<uint64_t>(KERNEL_RAM_BASE), static_cast<uint64_t>(KERNEL_RAM_BASE) + kKernelRamSize)) {
         return false;
     }
     return true;

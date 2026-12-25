@@ -215,10 +215,10 @@ static void aurora_dump_cfsr(uint32_t cfsr) {
     };
 
     const Flag flags[] = {
-        {0, "IACCVIOL(MM)"},      {1, "DACCVIOL(MM)"},    {3, "MUNSTKERR(MM)"}, {4, "MSTKERR(MM)"},
-        {5, "MLSPERR(MM)"},       {7, "MMARVALID(MM)"},   {8, "IBUSERR(BUS)"},  {9, "PRECISERR(BUS)"},
-        {10, "IMPRECISERR(BUS)"}, {11, "UNSTKERR(BUS)"},  {12, "STKERR(BUS)"},  {13, "LSPERR(BUS)"},
-        {15, "BFARVALID(BUS)"},   {16, "UNDEFINSTR(US)"}, {17, "INVSTATE(US)"}, {18, "INVPC(US)"},
+        {0, "IACCVIOL(MM)"},      {1, "DACCVIOL(MM)"},    {3, "MUNSTKERR(MM)"},  {4, "MSTKERR(MM)"},
+        {5, "MLSPERR(MM)"},       {7, "MMARVALID(MM)"},   {8, "IBUSERR(BUS)"},   {9, "PRECISERR(BUS)"},
+        {10, "IMPRECISERR(BUS)"}, {11, "UNSTKERR(BUS)"},  {12, "STKERR(BUS)"},   {13, "LSPERR(BUS)"},
+        {15, "BFARVALID(BUS)"},   {16, "UNDEFINSTR(US)"}, {17, "INVSTATE(US)"},  {18, "INVPC(US)"},
         {19, "NOCP(US)"},         {24, "UNALIGNED(US)"},  {25, "DIVBYZERO(US)"},
     };
     bool any = false;

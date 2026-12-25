@@ -211,10 +211,13 @@ public:
 private:
     struct ScopedIrqLock {
         uint32_t saved;
+
         ScopedIrqLock() : saved(Arch::irq_save()) {}
+
         ~ScopedIrqLock() {
             Arch::irq_restore(saved);
         }
+
         ScopedIrqLock(const ScopedIrqLock&) = delete;
         ScopedIrqLock& operator=(const ScopedIrqLock&) = delete;
     };

@@ -156,7 +156,7 @@ bool AArch64MmuManager::map(uintptr_t vaddr, uintptr_t paddr, MapFlags flags) {
     new_pte.valid = 1;
     new_pte.is_table = 1; // 1 represents 4KB Page Descriptor at Level 3
     new_pte.output_addr = (paddr >> 12);
-    new_pte.af = 1;       // Access flag
+    new_pte.af = 1; // Access flag
 
     // Memory attributes (MAIR index & shareability)
     if (flags & MapFlags::Device) {
