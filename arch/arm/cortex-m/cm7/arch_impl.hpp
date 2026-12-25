@@ -43,7 +43,9 @@ inline void wait_for_interrupt() {
 // 各寄存器预置哨兵值，便于调试器识别未初始化栈帧。
 // =====================================================================
 inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_space, uint32_t stack_size) {
-    uint32_t* top = stack_space + (stack_size / sizeof(uint32_t));
+    // AAPCS 8 字节栈顶对齐
+    uintptr_t top_addr = (reinterpret_cast<uintptr_t>(stack_space) + stack_size) & ~static_cast<uintptr_t>(7u);
+    uint32_t* top = reinterpret_cast<uint32_t*>(top_addr);
 
     // 1. 硬件异常帧 (8 words, 8-byte aligned)
     top--;
@@ -95,12 +97,12 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
                      "msr  psp, %0           \n\t"
                      "mov  r0, #2            \n\t" // CONTROL = 0b10: Thread mode + PSP (FPCA=0, FPU 惰性未激活)
                      "orr  r0, r0, %2        \n\t" // 合并特权级 (0: Kernel->2, 1: User->3)
+                     "cpsie i                \n\t" // 先在特权态开中断，再写 CONTROL 降权
                      "msr  control, r0      \n\t"
                      "isb                    \n\t"
-                     "cpsie i                \n\t"
                      "bx   %1                \n\t"
-                     :
-                     : "r"(stack_ptr), "r"(reinterpret_cast<uint32_t>(entry_point)), "r"(privilege)
+                     : "+r"(stack_ptr)
+                     : "r"(reinterpret_cast<uint32_t>(entry_point)), "r"(privilege & 1u)
                      : "r0", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "lr", "memory");
     __builtin_unreachable();
 }

@@ -97,17 +97,13 @@ Default_Handler:
 .thumb_func
 .type HardFault_Handler, %function
 HardFault_Handler:
-    /* 读取 SCB->CFSR（如果芯片支持的话，M0+ 部分实现有） */
-    ldr r0, =0xE000ED28     /* CFSR 地址 */
-    ldr r1, [r0]
-    /* 简单处理：打印后挂起（生产环境应终止违规任务） */
-    push {r0, r1, r3}       /* 保存 r3 作为临时寄存器（ARMv6-M POP 不能直接弹出 LR）*/
-    mov r3, lr              /* 保存 lr 到 r3 */
-    push {r3}
+    /* ARMv6-M 无 SCB->CFSR 寄存器，传 0 避免读保留地址；保持 MSP 8 字节对齐 */
+    movs r0, #0
+    mov r3, lr
+    push {r2, r3}
     bl MemManage_Handler_C  /* 调用 C 函数做详细处理 */
-    pop {r3}
-    mov lr, r3              /* 恢复 lr */
-    pop {r0, r1, r3}
+    pop {r2, r3}
+    mov lr, r3
     bx lr
 
 /* ================================================================
@@ -115,9 +111,8 @@ HardFault_Handler:
  *
  * ARMv6-M 限制：
  *   - 仅 Thumb 指令（16位）
- *   - STM/LDM 仅 r0-r7
- *   - 无 bfi，用 bics/orrs 替代
- *   - 无 isb，用 nop 替代
+ *   - 通过 r4-r7 中转完整保存/恢复 callee-saved 寄存器 r4-r11（8 words = 32B）
+ *   - 无 bfi，用 bics/orrs 替代；无 isb，用 nop 替代
  * ================================================================ */
 #ifndef CONFIG_BOARD_NUCLEO_L031K6
 /* 当不是独立 boot.S 构建时，定义 PendSV_Handler */
@@ -130,21 +125,30 @@ PendSV_Handler:
     cpsid i                     /* 1. 关中断，保证原子性 */
 
     mrs r0, psp                 /* 获取当前线程栈指针 PSP */
+    cmp r0, #0
+    beq restore_context         /* PSP == 0: 首次启动，无旧上下文可存 */
 
-    /* --- 保存旧线程 r4-r7（仅低寄存器）--- */
-    subs r0, r0, #16            /* 在栈上预留 16 字节 (4 x 4) */
-    str r0, [sp]                /* 临时保存 r0（M0+ 栈指针操作受限）*/
-    mov r1, r0
-    str r4, [r1, #0]
-    str r5, [r1, #4]
-    str r6, [r1, #8]
-    str r7, [r1, #12]
+    /* --- 保存旧线程 r4-r11 (r4-r7 @ [r0+0..12], r8-r11 @ [r0+16..28]) --- */
+    subs r0, r0, #32            /* 在栈上预留 32 字节 (8 x 4) */
+    str r4, [r0, #0]
+    str r5, [r0, #4]
+    str r6, [r0, #8]
+    str r7, [r0, #12]
+    mov r4, r8
+    mov r5, r9
+    mov r6, r10
+    mov r7, r11
+    str r4, [r0, #16]
+    str r5, [r0, #20]
+    str r6, [r0, #24]
+    str r7, [r0, #28]
 
     /* --- 将更新后的栈指针写入旧线程 TCB --- */
     ldr r1, =g_current_tcb_ptr
     ldr r1, [r1]                /* r1 = *g_current_tcb_ptr */
     str r0, [r1, #12]           /* [tcb+12] = task.stack_ptr (PendSV ABI, 见 task.hpp 契约) */
 
+restore_context:
     /* --- 切换 TCB 指针 --- */
     ldr r2, =g_next_tcb_ptr
     ldr r2, [r2]                /* r2 = *g_next_tcb_ptr */
@@ -153,10 +157,6 @@ PendSV_Handler:
     str r2, [r3]                /* g_current_tcb_ptr = g_next_tcb_ptr */
 
     /* --- 动态更新特权级 (CONTROL.nPRIV) --- */
-    /* M0+ 无 bfi，手动位操作：
-     * r3 = new privilege (0 or 1)
-     * control = (control & ~1) | r3
-     */
     ldr r3, [r2, #16]           /* r3 = tcb_next->privilege ([tcb+16], PendSV ABI) */
     mrs r0, control
     movs r1, #1
@@ -165,32 +165,38 @@ PendSV_Handler:
     msr control, r0
     nop                         /* 等效 ISB（M0+ 无 ISB）*/
 
-    /* --- 动态更新 MPU 沙盒（M0+ 暂为空操作）--- */
-    push {r2, r3}               /* 保存 r2（next_tcb）和 r3（临时）*/
-    mov r3, lr                  /* 保存 lr 到 r3 */
-    push {r3}
+    /* --- 动态更新 MPU 沙盒（push 2 词保持 MSP 8 字节对齐）--- */
+    mov r3, lr
+    push {r2, r3}
     mov r0, r2                  /* r0 = next_tcb */
     bl mpu_switch_sandbox
-    pop {r3}
-    mov lr, r3                  /* 恢复 lr */
     pop {r2, r3}
+    mov lr, r3
 
-    /* --- 恢复新线程 r4-r7 --- */
+    /* --- 恢复新线程 r4-r11 --- */
     ldr r0, [r2, #12]           /* r0 = tcb_next->task.stack_ptr */
-    ldr r7, [r0, #12]
-    ldr r6, [r0, #8]
-    ldr r5, [r0, #4]
+    ldr r4, [r0, #16]
+    ldr r5, [r0, #20]
+    ldr r6, [r0, #24]
+    ldr r7, [r0, #28]
+    mov r8, r4
+    mov r9, r5
+    mov r10, r6
+    mov r11, r7
     ldr r4, [r0, #0]
-    adds r0, r0, #16            /* 跳过已弹出的 r4-r7 */
+    ldr r5, [r0, #4]
+    ldr r6, [r0, #8]
+    ldr r7, [r0, #12]
+    adds r0, r0, #32            /* 跳过已弹出的 r4-r11 */
 
     msr psp, r0                 /* 更新 PSP */
 
-    /* --- Metrics hook --- */
-    mov r3, lr                  /* 保存 lr 到 r3 */
-    push {r3}
+    /* --- Metrics hook（push 2 词保持 MSP 8 字节对齐）--- */
+    mov r3, lr
+    push {r2, r3}
     bl pendsv_metrics_hook
-    pop {r3}
-    mov lr, r3                  /* 恢复 lr */
+    pop {r2, r3}
+    mov lr, r3
 
     cpsie i                     /* 2. 开中断 */
     bx lr                       /* 3. 硬件弹出剩余寄存器，跳转新线程 */

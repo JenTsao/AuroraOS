@@ -215,13 +215,13 @@ private:
         switch (state) {
         case PowerState::ACTIVE:
             St7789Driver::instance().exit_sleep();
-            St7789Driver::instance().set_brightness(profile_ == Profile::POWER_SAVE ? 60 : 100);
-            FrameSchedulerV2::instance().set_fps(profile_ == Profile::POWER_SAVE ? 15 : 30);
+            St7789Driver::instance().set_brightness(profile_ >= Profile::POWER_SAVE ? 60 : 100);
+            FrameSchedulerV2::instance().set_fps(profile_ >= Profile::POWER_SAVE ? 15 : 30);
             break;
         case PowerState::DIM:
             St7789Driver::instance().exit_sleep();
-            St7789Driver::instance().set_brightness(profile_ == Profile::POWER_SAVE ? 15 : 30);
-            FrameSchedulerV2::instance().set_fps(profile_ == Profile::POWER_SAVE ? 10 : 15);
+            St7789Driver::instance().set_brightness(profile_ >= Profile::POWER_SAVE ? 15 : 30);
+            FrameSchedulerV2::instance().set_fps(profile_ >= Profile::POWER_SAVE ? 10 : 15);
             break;
         case PowerState::IDLE:
             St7789Driver::instance().enter_sleep();
@@ -567,19 +567,33 @@ public:
             return 0;
         }
 
-        // 1. 关闭全局中断，防止在切换硬件时钟的临界区被强行打断
-        // （保存/恢复式：此路径可能被外层 IrqGuard 包裹，无条件重开
-        // 中断会破坏外层临界区）
+        // 1. 关闭中断，防止在切换硬件时钟的临界区被强行打断。
+        // 注意：ARMv7-M (CM3/CM4/CM7) 上 Arch::irq_save() 通过 BASEPRI=0x50 屏蔽中断，
+        // 而 WFI 遵循 BASEPRI（会屏蔽优先级 0xFF 的 SysTick 唤醒）但忽略 PRIMASK。
+        // 因此在进入 WFI 期间用 PRIMASK 关中断并临时恢复原 BASEPRI，保证既不被抢占
+        // 又能被任意使能的唤醒定时器/外设中断可靠唤醒。
         uint32_t saved_flags = Arch::irq_save();
 
-        // 2. 停跳！关闭 Cortex-M4F 的内核 SysTick
+        // 2. 停跳！关闭内核 SysTick
         Arch::disable_systick();
 
-        // 3. 将预计睡眠时间转换为低功耗时钟源 (RTC/CTIMER) 的匹配值并启动
+        // 3. 将预计睡眠时间转换为低功耗时钟源 (SysTick/RTC/STIMER) 的匹配值并启动
         Arch::start_wakeup_timer(expected_idle_ticks);
 
         // 4. 进入带状态保持的深度睡眠 (Deep Sleep)
         uint32_t sleep_enter = Arch::get_cycle();
+#if defined(ARCH_ARM) && !defined(BOARD_MCU_STM32L031K6) && !defined(ARCH_AARCH64) && !defined(AURORA_HOST_TEST)
+        uint32_t saved_primask = 0;
+        __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(saved_primask) : : "memory");
+        Arch::irq_restore(saved_flags); // 放行 BASEPRI 以便优先级 0xFF 的 SysTick 能唤醒 WFI
+        Arch::wait_for_interrupt();
+        uint32_t slept = Arch::get_cycle() - sleep_enter;
+        uint32_t actual_sleep_ticks = Arch::stop_wakeup_timer();
+        Scheduler::instance().compensate_ticks(actual_sleep_ticks);
+        TimerManager::instance().fast_forward_ticks(actual_sleep_ticks);
+        Arch::enable_systick();
+        __asm__ volatile("msr primask, %0" : : "r"(saved_primask) : "memory");
+#else
         Arch::wait_for_interrupt();
         uint32_t slept = Arch::get_cycle() - sleep_enter;
 
@@ -597,6 +611,7 @@ public:
 
         // 8. 恢复进入临界区前的中断状态，系统继续运行
         Arch::irq_restore(saved_flags);
+#endif
 
         // 睡眠时间是功耗账本的主数据，不随 Metrics 采样开关丢弃；
         // 只有 cycle 级的活跃时间统计才受 Metrics::is_active() 控制。

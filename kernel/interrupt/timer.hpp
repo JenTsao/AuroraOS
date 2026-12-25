@@ -34,9 +34,14 @@ private:
     static constexpr int MAX_TIMERS = 8;
     SoftwareTimer timers_[MAX_TIMERS];
 
-    // 用于唤醒守护线程的二值信号量
+    // 用于唤醒守护线程的二值信号量（配合 wakeup_signaled_ 避免重复累加）
     Semaphore wakeup_sem_{0};
-    uint32_t current_tick_ = 0;
+    volatile bool wakeup_signaled_ = false;
+    volatile uint32_t current_tick_ = 0;
+
+    static inline bool tick_reached(uint32_t now, uint32_t target) noexcept {
+        return static_cast<int32_t>(now - target) >= 0;
+    }
 
     TimerManager() {
         for (int i = 0; i < MAX_TIMERS; i++)
@@ -56,12 +61,16 @@ public:
     // 获取下一个最早到期定时器的剩余时间 (Tickless Idle 预测)
     uint32_t get_next_expire_ticks() const {
         uint32_t min_ticks = 0xFFFFFFFF;
-        for (int i = 0; i < MAX_TIMERS; i++) {
-            if (timers_[i].active) {
-                uint32_t remaining =
-                    (timers_[i].expire_tick > current_tick_) ? (timers_[i].expire_tick - current_tick_) : 0;
-                if (remaining < min_ticks)
-                    min_ticks = remaining;
+        {
+            IrqGuard guard;
+            const uint32_t now = current_tick_;
+            for (int i = 0; i < MAX_TIMERS; i++) {
+                if (timers_[i].active) {
+                    const uint32_t remaining =
+                        tick_reached(now, timers_[i].expire_tick) ? 0u : (timers_[i].expire_tick - now);
+                    if (remaining < min_ticks)
+                        min_ticks = remaining;
+                }
             }
         }
         uint32_t proc_min = auroraos::kernel::process_timer_get_next_expire_ticks();
@@ -73,13 +82,19 @@ public:
 
     // Tickless 休眠唤醒后的时间补偿
     void fast_forward_ticks(uint32_t ticks) {
-        current_tick_ += ticks;
-        // 如果有定时器因此到期，这里也可以选择立刻触发 wakeup_sem_
         bool need_wakeup = false;
-        for (int i = 0; i < MAX_TIMERS; i++) {
-            if (timers_[i].active && current_tick_ >= timers_[i].expire_tick) {
-                need_wakeup = true;
-                break;
+        {
+            IrqGuard guard;
+            current_tick_ += ticks;
+            const uint32_t now = current_tick_;
+            for (int i = 0; i < MAX_TIMERS; i++) {
+                if (timers_[i].active && tick_reached(now, timers_[i].expire_tick)) {
+                    if (!wakeup_signaled_) {
+                        wakeup_signaled_ = true;
+                        need_wakeup = true;
+                    }
+                    break;
+                }
             }
         }
         if (need_wakeup) {
@@ -91,8 +106,8 @@ public:
     // 1. 供应用层调用的 API：创建并启动定时器
     int start_timer(uint32_t period_ticks, TimerType type, TimerCallback cb, void* arg = nullptr) {
         // 周期 0 会使 daemon_task 的 Periodic 重装路径（expire += 0）永真，
-        // 造成守护线程死循环；显式拒绝。
-        if (period_ticks == 0) {
+        // 造成守护线程死循环；超过半周期 (INT32_MAX) 会使模差比较立即误判到期。
+        if (period_ticks == 0 || period_ticks > 0x7FFFFFFFu) {
             return -2;
         }
         IrqGuard guard;
@@ -120,14 +135,20 @@ public:
 
     // 2. 供 SysTick 中断调用的极简硬件钩子
     void on_tick() {
-        current_tick_++;
         bool need_wakeup = false;
-
-        for (int i = 0; i < MAX_TIMERS; i++) {
-            // 检查是否有处于激活状态且已经到期的定时器
-            if (timers_[i].active && current_tick_ >= timers_[i].expire_tick) {
-                need_wakeup = true;
-                break;
+        {
+            IrqGuard guard;
+            current_tick_++;
+            const uint32_t now = current_tick_;
+            for (int i = 0; i < MAX_TIMERS; i++) {
+                // 模差比较：安全跨越 32 位 tick 回绕
+                if (timers_[i].active && tick_reached(now, timers_[i].expire_tick)) {
+                    if (!wakeup_signaled_) {
+                        wakeup_signaled_ = true;
+                        need_wakeup = true;
+                    }
+                    break;
+                }
             }
         }
 
@@ -145,6 +166,10 @@ public:
         while (true) {
             // 绝大多数时间，这个线程都在这里 0 功耗休眠阻塞
             wakeup_sem_.wait();
+            {
+                IrqGuard guard;
+                wakeup_signaled_ = false;
+            }
 
             // 【修复 BUG #6】循环检查定时器，直到所有到期定时器都被处理。
             // 原实现只扫描一次，若回调执行期间有新的定时器到期则跳过。
@@ -163,7 +188,7 @@ public:
 
                     {
                         IrqGuard guard;
-                        if (timers_[i].active && tick_now >= timers_[i].expire_tick) {
+                        if (timers_[i].active && tick_reached(tick_now, timers_[i].expire_tick)) {
                             cb = timers_[i].callback;
                             arg = timers_[i].arg;
 
@@ -171,7 +196,7 @@ public:
                             if (timers_[i].type == TimerType::Periodic) {
                                 timers_[i].expire_tick += timers_[i].period_ticks; // 避免时钟漂移
                                 // 如果重置后 tick 已经过了新的到期时间，下一轮需再次处理
-                                if (tick_now >= timers_[i].expire_tick) {
+                                if (tick_reached(tick_now, timers_[i].expire_tick)) {
                                     has_expired = true;
                                 }
                             } else {

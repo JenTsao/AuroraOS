@@ -161,10 +161,13 @@ err_t sys_mbox_trypost(sys_mbox_t* mbox, void* msg) {
 }
 
 err_t sys_mbox_trypost_fromisr(sys_mbox_t* mbox, void* msg) {
-    // try_push 内部只用关中断做临界区保护，不涉及任务调度/系统调用，
-    // 因此可以安全地在中断上下文里直接复用，不会像过去转调阻塞版
-    // push() 那样在队列满时把 ISR 锁死。
-    return sys_mbox_trypost(mbox, msg);
+    if (!*mbox)
+        return ERR_VAL;
+    // 传递 in_isr=true，确保唤醒等待线程时只置 Ready 不在硬件 ISR 内直接调用 schedule()
+    if (static_cast<MessageQueue<void*, 16>*>(*mbox)->try_push(msg, /*in_isr=*/true)) {
+        return ERR_OK;
+    }
+    return ERR_MEM;
 }
 
 // ==========================================

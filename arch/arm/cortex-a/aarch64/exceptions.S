@@ -93,6 +93,7 @@ irq_invalid_el0_64:
     save_context
     mov     x0, sp
     bl      irq_handler_c
+    mov     sp, x0
     restore_context
     eret
 
@@ -101,6 +102,7 @@ irq_invalid_el1h:
     save_context
     mov     x0, sp
     bl      irq_handler_c
+    mov     sp, x0
     restore_context
     eret
 
@@ -113,6 +115,7 @@ sync_invalid_el0_64:
     b.ne    1f
     mov     x0, sp
     bl      svc_handler_c
+    mov     sp, x0
     restore_context
     eret
 1:  // If not SVC, it's another sync exception
@@ -121,9 +124,19 @@ sync_invalid_el0_64:
     restore_context
     eret
 
-// 4. Kernel mode Sync Exception (Current EL, SPx)
+// 4. Kernel mode Sync Exception (Current EL, SPx) — route EL1h SVC to svc_handler_c
 sync_invalid_el1h:
     save_context
+    mrs     x0, esr_el1
+    lsr     x1, x0, #26
+    cmp     x1, #0x15         // SVC in AArch64
+    b.ne    2f
+    mov     x0, sp
+    bl      svc_handler_c
+    mov     sp, x0
+    restore_context
+    eret
+2:
     mov     x0, sp
     bl      sync_handler_c
     restore_context

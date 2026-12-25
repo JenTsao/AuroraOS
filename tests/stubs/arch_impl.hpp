@@ -24,8 +24,12 @@ extern void (*g_arch_test_interrupt_hook)();
 inline void disable_interrupts() {}
 
 inline void enable_interrupts() {
-    if (g_arch_test_interrupt_hook)
+    static bool in_hook = false;
+    if (g_arch_test_interrupt_hook && !in_hook) {
+        in_hook = true;
         g_arch_test_interrupt_hook();
+        in_hook = false;
+    }
 }
 
 inline uint32_t irq_save() {
@@ -35,8 +39,14 @@ inline uint32_t irq_save() {
 inline void irq_restore(uint32_t /*flags*/) {
     // IrqGuard destructs here — same semantics as enable_interrupts():
     // advance simulated time so that timeout-based tests make progress.
-    if (g_arch_test_interrupt_hook)
+    // Re-entrancy guard prevents infinite recursion when the simulated ISR hook
+    // itself enters IrqGuard (e.g., Scheduler::tick_update / TimerManager::fast_forward_ticks).
+    static bool in_hook = false;
+    if (g_arch_test_interrupt_hook && !in_hook) {
+        in_hook = true;
         g_arch_test_interrupt_hook();
+        in_hook = false;
+    }
 }
 
 inline void wait_for_interrupt() {}

@@ -5,6 +5,7 @@ namespace auroraos {
 namespace kernel {
 
 void WaitQueue::set_policy(WaitPolicy policy) noexcept {
+    IrqGuard guard;
     if (policy_ == policy)
         return;
     policy_ = policy;
@@ -134,6 +135,7 @@ bool WaitQueue::remove(TaskControlBlock* task) noexcept {
 }
 
 void WaitQueue::clear() noexcept {
+    IrqGuard guard;
     TaskControlBlock* curr = head_;
     head_ = nullptr;
     tail_ = nullptr;
@@ -191,9 +193,12 @@ uint32_t WaitQueue::size() const noexcept {
 }
 
 TaskControlBlock* WaitQueue::wake_one() noexcept {
+    IrqGuard guard;
     while (!empty()) {
         TaskControlBlock* task = dequeue();
-        if (task && task->scheduler.state != TaskState::Unallocated && task->scheduler.state != TaskState::Terminated) {
+        // 仅对真实阻塞中的等待者执行唤醒，跳过已 Ready/已终止的残影条目防止丢失唤醒。
+        if (task && (task->scheduler.state == TaskState::Suspended || task->scheduler.state == TaskState::Sleeping ||
+                     task->scheduler.state == TaskState::Blocked_On_Notify)) {
             task->scheduler.sleep_ticks = 0;
             Scheduler::instance().set_task_state(task->scheduler.id, TaskState::Ready);
             return task;
@@ -203,6 +208,7 @@ TaskControlBlock* WaitQueue::wake_one() noexcept {
 }
 
 uint32_t WaitQueue::wake_all() noexcept {
+    IrqGuard guard;
     uint32_t woken = 0;
     while (wake_one() != nullptr) {
         ++woken;

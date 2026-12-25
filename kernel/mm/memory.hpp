@@ -45,6 +45,10 @@ private:
 #endif
     static constexpr int FL_INDEX_COUNT = (FL_INDEX_MAX - FL_INDEX_SHIFT + 1);
     static constexpr size_t SMALL_BLOCK_SIZE = 1u << FL_INDEX_SHIFT;
+    // 最大可精确表示并向上取整而不越出最高 FL/SL 桶的块总大小（含 BlockHeader）
+    static constexpr size_t MAX_TLSF_BLOCK_SIZE =
+        (static_cast<size_t>(1) << (FL_INDEX_MAX + 1)) -
+        (static_cast<size_t>(1) << (FL_INDEX_MAX - SL_INDEX_COUNT_LOG2));
 
     // TLSF 位图与二维空闲链表数组
     uint32_t fl_bitmap = 0;
@@ -60,6 +64,10 @@ private:
             fl = 0;
             sl = static_cast<int>(size / (SMALL_BLOCK_SIZE / SL_INDEX_COUNT));
             if (sl >= SL_INDEX_COUNT) sl = SL_INDEX_COUNT - 1;
+        } else if (size >= (static_cast<size_t>(1) << (FL_INDEX_MAX + 1))) {
+            // 防止 64 位下静默截断为 32 位导致 find_highest_bit(0) = -1 负移位 UB
+            fl = FL_INDEX_COUNT - 1;
+            sl = SL_INDEX_COUNT - 1;
         } else {
             const int msb = Arch::find_highest_bit(static_cast<uint32_t>(size));
             fl = msb - FL_INDEX_SHIFT;
@@ -71,9 +79,9 @@ private:
     }
 
     static void mapping_search(size_t size, int& fl, int& sl) noexcept {
-        if (size >= SMALL_BLOCK_SIZE) {
+        if (size >= SMALL_BLOCK_SIZE && size <= MAX_TLSF_BLOCK_SIZE) {
             const int msb = Arch::find_highest_bit(static_cast<uint32_t>(size));
-            const size_t round = (1u << (msb - SL_INDEX_COUNT_LOG2)) - 1;
+            const size_t round = (static_cast<size_t>(1) << (msb - SL_INDEX_COUNT_LOG2)) - 1;
             size += round;
         }
         mapping_insert(size, fl, sl);
@@ -267,7 +275,7 @@ private:
     void* allocate_impl(size_t size) {
         IrqGuard lock; // CP.20: RAII 线程安全保护
 
-        if (size == 0 || size > SIZE_MAX - 7 - sizeof(BlockHeader)) {
+        if (size == 0 || size > MAX_TLSF_BLOCK_SIZE - sizeof(BlockHeader) - 7) {
             return nullptr;
         }
 
@@ -275,12 +283,15 @@ private:
         // 8 字节对齐
         size = (size + 7) & ~7;
         const size_t required_space = size + sizeof(BlockHeader);
+        if (required_space > MAX_TLSF_BLOCK_SIZE) {
+            return nullptr;
+        }
 
         int fl = 0, sl = 0;
         mapping_search(required_space, fl, sl);
 
         BlockHeader* block = search_suitable_block(fl, sl);
-        if (!block) {
+        if (!block || block->size < required_space) {
             return nullptr; // OOM: 内存不足
         }
 
@@ -330,17 +341,22 @@ public:
             return;
         IrqGuard lock; // CP.20: RAII 线程安全保护
 
-        BlockHeader* block = reinterpret_cast<BlockHeader*>(reinterpret_cast<uintptr_t>(ptr) - sizeof(BlockHeader));
+        if (!head_block || total_size < sizeof(BlockHeader)) {
+            return;
+        }
 
-        // 边界及魔数检查：防止越界/非法指针
-        uintptr_t block_addr = reinterpret_cast<uintptr_t>(block);
+        // 先对原始指针做对齐与边界校验，再回退 sizeof(BlockHeader)，
+        // 避免未对齐指针在 ARMv6-M (M0+) 触发 HardFault 或越界读取 heap_end 之后内存。
+        uintptr_t ptr_addr = reinterpret_cast<uintptr_t>(ptr);
         uintptr_t heap_start = reinterpret_cast<uintptr_t>(head_block);
         uintptr_t heap_end = heap_start + total_size;
-        if (block_addr < heap_start || block_addr >= heap_end) {
-            return; // 非法指针，拒绝释放
+        if ((ptr_addr & 7) != 0 || ptr_addr < heap_start + sizeof(BlockHeader) || ptr_addr > heap_end) {
+            return; // 非法或未对齐指针，拒绝释放
         }
+
+        BlockHeader* block = reinterpret_cast<BlockHeader*>(ptr_addr - sizeof(BlockHeader));
         if (block->magic != TLSF_MAGIC) {
-            return; // 内存损坏或未对齐指针，拒绝释放
+            return; // 内存损坏或非合法块头，拒绝释放
         }
         if (block->is_free) {
             return; // Double-free detected
@@ -354,10 +370,16 @@ public:
         if (block->next_phys && block->next_phys->is_free && block->next_phys->magic == TLSF_MAGIC) {
             BlockHeader* next = block->next_phys;
             remove_free_block(next);
+            // 清除被吞并块头的魔数与链表指针：remove_free_block 会把 is_free 置 false，
+            // 若保留 TLSF_MAGIC，后续对已合并旧指针的 double-free 会绕过检测并破坏堆。
+            next->magic = 0;
+            next->prev_phys = nullptr;
+            BlockHeader* next_after = next->next_phys;
+            next->next_phys = nullptr;
             block->size += next->size;
-            block->next_phys = next->next_phys;
-            if (next->next_phys) {
-                next->next_phys->prev_phys = block;
+            block->next_phys = next_after;
+            if (next_after) {
+                next_after->prev_phys = block;
             }
             total_free_memory += sizeof(BlockHeader);
         }
@@ -366,11 +388,15 @@ public:
         if (block->prev_phys && block->prev_phys->is_free && block->prev_phys->magic == TLSF_MAGIC) {
             BlockHeader* prev = block->prev_phys;
             remove_free_block(prev);
-            prev->size += block->size;
-            prev->next_phys = block->next_phys;
-            if (block->next_phys) {
-                block->next_phys->prev_phys = prev;
+            BlockHeader* absorbed = block;
+            prev->size += absorbed->size;
+            prev->next_phys = absorbed->next_phys;
+            if (absorbed->next_phys) {
+                absorbed->next_phys->prev_phys = prev;
             }
+            absorbed->magic = 0;
+            absorbed->prev_phys = nullptr;
+            absorbed->next_phys = nullptr;
             total_free_memory += sizeof(BlockHeader);
             block = prev;
         }
@@ -383,12 +409,17 @@ public:
         if (!ptr)
             return 0;
         IrqGuard lock;
-        BlockHeader* target = reinterpret_cast<BlockHeader*>(reinterpret_cast<uintptr_t>(ptr) - sizeof(BlockHeader));
-        // 边界与魔数检查
-        uintptr_t target_addr = reinterpret_cast<uintptr_t>(target);
+        if (!head_block || total_size < sizeof(BlockHeader)) {
+            return 0;
+        }
+        uintptr_t ptr_addr = reinterpret_cast<uintptr_t>(ptr);
         uintptr_t heap_start = reinterpret_cast<uintptr_t>(head_block);
         uintptr_t heap_end = heap_start + total_size;
-        if (target_addr < heap_start || target_addr >= heap_end || target->is_free || target->magic != TLSF_MAGIC) {
+        if ((ptr_addr & 7) != 0 || ptr_addr < heap_start + sizeof(BlockHeader) || ptr_addr > heap_end) {
+            return 0;
+        }
+        BlockHeader* target = reinterpret_cast<BlockHeader*>(ptr_addr - sizeof(BlockHeader));
+        if (target->is_free || target->magic != TLSF_MAGIC) {
             return 0;
         }
         return target->requested_size;

@@ -30,6 +30,7 @@
 namespace Arch {
 // ── 中断控制与状态寄存器 ──────────────────────────────────────
 constexpr uintptr_t ICSR_ADDR = 0xE000ED04U;
+constexpr uint32_t ICSR_PENDSTCLR = (1UL << 25);
 constexpr uint32_t ICSR_PENDSVSET = (1UL << 28);
 
 // ── 异常返回魔数 ─────────────────────────────────────────────
@@ -43,6 +44,7 @@ constexpr uintptr_t SYST_CVR_ADDR = 0xE000E018U;
 constexpr uint32_t SYST_CSR_ENABLE = (1UL << 0);
 constexpr uint32_t SYST_CSR_TICKINT = (1UL << 1);
 constexpr uint32_t SYST_CSR_CLKSOURCE = (1UL << 2);
+constexpr uint32_t SYST_CSR_COUNTFLAG = (1UL << 16);
 
 // ── DWT 周期计数器 ───────────────────────────────────────────
 constexpr uintptr_t DEMCR_ADDR = 0xE000EDFCU;
@@ -134,32 +136,49 @@ inline void enable_systick() {
 inline uint32_t sleep_start_cycle = 0;
 
 inline void start_wakeup_timer(uint32_t ticks) {
+    volatile uint32_t* syst_csr = reinterpret_cast<volatile uint32_t*>(SYST_CSR_ADDR);
     volatile uint32_t* syst_rvr = reinterpret_cast<volatile uint32_t*>(SYST_RVR_ADDR);
     volatile uint32_t* syst_cvr = reinterpret_cast<volatile uint32_t*>(SYST_CVR_ADDR);
 
     sleep_start_cycle = get_cycle();
 
-    uint32_t hz = 1000;
-    uint32_t ticks_per_ms = BOARD_SYSCLK_FREQ / hz;
-    uint32_t max_ticks = 0xFFFFFF / ticks_per_ms;
+    const uint32_t hz = 1000u;
+    const uint32_t ticks_per_ms = BOARD_SYSCLK_FREQ / hz;
+    const uint32_t max_ticks = 0xFFFFFFu / ticks_per_ms;
 
-    if (ticks > max_ticks) {
+    if (ticks == 0u) {
+        ticks = 1u;
+    } else if (ticks > max_ticks) {
         ticks = max_ticks;
     }
 
-    *syst_rvr = (ticks * ticks_per_ms) - 1;
-    *syst_cvr = 0;
+    *syst_rvr = (ticks * ticks_per_ms) - 1u;
+    *syst_cvr = 0u;
+    // disable_systick() 已清 ENABLE，此处必须重新置位 ENABLE|TICKINT 才能在 WFI 期间计时并唤醒
+    *syst_csr |= SYST_CSR_ENABLE | SYST_CSR_TICKINT;
 }
 
 inline uint32_t stop_wakeup_timer() {
+    volatile uint32_t* syst_csr = reinterpret_cast<volatile uint32_t*>(SYST_CSR_ADDR);
     volatile uint32_t* syst_rvr = reinterpret_cast<volatile uint32_t*>(SYST_RVR_ADDR);
-    uint32_t hz = 1000;
-    uint32_t ticks_per_ms = BOARD_SYSCLK_FREQ / hz;
+    volatile uint32_t* syst_cvr = reinterpret_cast<volatile uint32_t*>(SYST_CVR_ADDR);
+    volatile uint32_t* icsr = reinterpret_cast<volatile uint32_t*>(ICSR_ADDR);
 
-    *syst_rvr = ticks_per_ms - 1;
+    const uint32_t csr = *syst_csr;
+    *syst_csr = csr & ~SYST_CSR_ENABLE;
+    if ((csr & SYST_CSR_COUNTFLAG) != 0u) {
+        // 清除待决 SysTick，避免补偿 sleep ticks 后恢复中断再次重复计 1 tick
+        *icsr = ICSR_PENDSTCLR;
+    }
 
-    uint32_t wake_cycle = get_cycle();
-    uint32_t elapsed_cycles = wake_cycle - sleep_start_cycle;
+    const uint32_t hz = 1000u;
+    const uint32_t ticks_per_ms = BOARD_SYSCLK_FREQ / hz;
+
+    *syst_rvr = ticks_per_ms - 1u;
+    *syst_cvr = 0u; // 清除残余深睡计数值，防止 enable_systick 后沿用旧 CVR
+
+    const uint32_t wake_cycle = get_cycle();
+    const uint32_t elapsed_cycles = wake_cycle - sleep_start_cycle;
 
     return elapsed_cycles / ticks_per_ms;
 }

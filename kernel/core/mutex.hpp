@@ -94,6 +94,20 @@ private:
                 m = m->next_held_;
             }
 
+            // 3. IPC PIP 双通道合流：保留仍在等待本任务 reply 的发送方优先级贡献，
+            // 避免服务端在处理高优 IPC 请求期间加解锁互斥锁把自身优先级打回 base。
+            const int total_tasks = Scheduler::instance().get_task_count();
+            for (int i = 0; i < total_tasks; ++i) {
+                const TaskControlBlock* sender = Scheduler::instance().get_task(i);
+                if (sender && sender->ipc.state == auroraos::kernel::IpcState::ReplyBlocked &&
+                    sender->ipc.receiver_id == task->scheduler.id) {
+                    const uint8_t sender_prio = static_cast<uint8_t>(sender->scheduler.current_priority);
+                    if (sender_prio > max_prio) {
+                        max_prio = sender_prio;
+                    }
+                }
+            }
+
             if (max_prio != static_cast<uint8_t>(task->scheduler.current_priority)) {
                 Scheduler::instance().set_task_priority(task->scheduler.id, static_cast<TaskPriority>(max_prio));
                 if (task->scheduler.waiting_on_mutex && task->scheduler.waiting_on_mutex->owner_) {
@@ -183,6 +197,9 @@ public:
     void set_ceiling(TaskPriority ceiling) {
         IrqGuard guard;
         ceiling_prio_ = ceiling;
+        if (locked_ && owner_) {
+            recalculate_priority_chain(owner_);
+        }
     }
 
     TaskPriority get_ceiling() const {
@@ -206,11 +223,8 @@ public:
                 if (owner_) {
                     this->next_held_ = static_cast<Mutex*>(owner_->scheduler.held_mutexes);
                     owner_->scheduler.held_mutexes = this;
-                    // 立即优先级天花板协议 (IPCP) 提权
-                    if (static_cast<uint8_t>(ceiling_prio_) >
-                        static_cast<uint8_t>(owner_->scheduler.current_priority)) {
-                        Scheduler::instance().set_task_priority(owner_->scheduler.id, ceiling_prio_);
-                    }
+                    // 同时应用 IPCP 天花板与队列中已有等待者的 PIP 继承（涵盖 FIFO 策略与 barging）
+                    recalculate_priority_chain(owner_);
                 }
                 return true;
             } else if (owner_ && owner_ == current) {
@@ -218,8 +232,9 @@ public:
                 return true;
             }
 
-            if (!current) {
-                // 调度器未启动，但发生资源竞争，只能直接返回
+            if (!current || timeout_ticks == 0) {
+                // 调度器未启动或非阻塞尝试 (timeout_ticks == 0) 时直接返回，
+                // 避免无谓入队、提权 owner 或触发假 EDEADLK。
                 return false;
             }
 
@@ -240,7 +255,6 @@ public:
         }
 
         while (true) {
-            bool need_wait = false;
             {
                 IrqGuard guard;
                 if (!locked_) {
@@ -251,10 +265,8 @@ public:
                     recursive_count_ = 1;
                     this->next_held_ = static_cast<Mutex*>(owner_->scheduler.held_mutexes);
                     owner_->scheduler.held_mutexes = this;
-                    if (static_cast<uint8_t>(ceiling_prio_) >
-                        static_cast<uint8_t>(owner_->scheduler.current_priority)) {
-                        Scheduler::instance().set_task_priority(owner_->scheduler.id, ceiling_prio_);
-                    }
+                    // 同时应用 IPCP 天花板与剩余等待者的 PIP 继承（涵盖 FIFO 策略）
+                    recalculate_priority_chain(owner_);
                     return true;
                 } else if (owner_ && owner_ == current) {
                     wait_queue_.remove(current);
@@ -290,10 +302,8 @@ public:
                 } else {
                     Scheduler::instance().set_task_state(current->scheduler.id, TaskState::Suspended);
                 }
-                need_wait = true;
-            }
-
-            if (need_wait) {
+                // 与 sleep_ms 一致：在临界区内提交状态迁移并悬挂 PendSV，避免解锁间隙
+                // 被抢占/唤醒后回到本行对已 Ready 的自己执行多余轮转。
                 Scheduler::instance().schedule();
             }
         }

@@ -73,6 +73,10 @@ struct PageTableEntry {
     uint64_t raw() const {
         return *reinterpret_cast<const uint64_t*>(this);
     }
+
+    void set_raw(uint64_t val) {
+        *reinterpret_cast<volatile uint64_t*>(this) = val;
+    }
 };
 
 // Ensure exactly 64-bit size

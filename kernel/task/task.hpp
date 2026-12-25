@@ -354,13 +354,16 @@ public:
         if (task_index >= MAX_TASKS)
             return; // 运行时越界保护
         TaskControlBlock& tcb = tasks[task_index];
+        // 防御重复入队：已在就绪链表中的任务再次 push_ready 会制造自环并截断同级队列。
+        if (tcb.scheduler.next_ready != -1 || tcb.scheduler.prev_ready != -1)
+            return;
         uint8_t prio = static_cast<uint8_t>(tcb.scheduler.current_priority);
         if (prio >= NUM_PRIORITIES) {
             prio = static_cast<uint8_t>(NUM_PRIORITIES - 1);
         }
         int32_t head = ready_head[prio];
 
-        if (head == -1) {
+        if (head == -1 || head < 0 || head >= MAX_TASKS) {
             ready_head[prio] = task_index;
             tcb.scheduler.next_ready = task_index;
             tcb.scheduler.prev_ready = task_index;
@@ -435,6 +438,10 @@ public:
         TaskControlBlock& tcb = tasks[id];
         if (tcb.scheduler.state == new_state)
             return;
+        // 终态/未分配保护：严禁将已终止或未分配槽位复活回 Ready/Sleeping/Suspended，
+        // 避免资源已释放的僵尸任务重新入队执行（UAF/状态机破坏）。
+        if (tcb.scheduler.state == TaskState::Terminated || tcb.scheduler.state == TaskState::Unallocated)
+            return;
 
         if (tcb.scheduler.state == TaskState::Ready) {
             remove_ready(id);
@@ -479,6 +486,7 @@ public:
                                   TaskPriority prio = TaskPriority::Normal, uint8_t size_pow2 = 0,
                                   TaskPrivilege priv = TaskPrivilege::Kernel,
                                   uint8_t subregion_disable = 0) { // 默认为内核特权
+        IrqGuard guard;
 
         int free_idx = -1;
         for (int i = 0; i < MAX_TASKS; i++) {
@@ -518,7 +526,7 @@ public:
         tcb.scheduler.current_priority = clamp_priority(prio);
         tcb.entry_point = task_entry;
         tcb.privilege = static_cast<uint32_t>(priv);
-        tcb.memory.stack_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(stack_space));
+        tcb.memory.stack_base = reinterpret_cast<uintptr_t>(stack_space);
         tcb.memory.size_pow2 = size_pow2;
 
         // 如果未显式指定 SRD 掩码，且区域 >= 256 字节，自动计算最佳 SRD 子区掩码 (禁用底部 sub-region 0 充当硬件栈哨兵)
@@ -580,11 +588,11 @@ public:
             tcb.security.cspace[i].object = nullptr;
         }
 
-        // 【栈水印】在栈底（数组首元素，栈向下增长所以首地址 = 最低地址）写入哨兵
-        tcb.stack_canary_ptr = stack_space; // stack_space[0] = 栈底
-        if (tcb.stack_canary_ptr != nullptr) {
-            *tcb.stack_canary_ptr = STACK_CANARY;
+        // 【栈水印】在栈底（数组首元素，栈向下增长所以首地址 = 最低地址）先写哨兵再发布指针
+        if (stack_space != nullptr) {
+            *stack_space = STACK_CANARY;
         }
+        tcb.stack_canary_ptr = stack_space; // stack_space[0] = 栈底
 
         // 调用 HAL 接口完成 Cortex-M4 栈帧伪造，与具体架构解耦
         tcb.stack_ptr = Arch::init_thread_stack(task_entry, stack_space, stack_size);
@@ -601,49 +609,62 @@ public:
 
         IrqGuard guard; // 防止与 ISR / 重入的 schedule() 对信号队列的并发访问
 
-        // 快速检测：是否有未屏蔽的信号，避免无效轮转和跨调度的重复处理
-        uint32_t actionable = (tcb->security.pending_signals & ~(tcb->security.signal_mask)) |
-                              (tcb->security.pending_signals & (1U << SIGKILL));
+        if (tcb->scheduler.state == TaskState::Terminated || tcb->scheduler.state == TaskState::Unallocated)
+            return;
+
+        // SIGKILL 具有最高优先级且不可屏蔽：必须优先于 1..8 号信号处理，
+        // 防止 SIGINT 等自定义 handler 阻塞/死循环导致 SIGKILL 被绕过或丢失。
+        if (tcb->security.pending_signals & (1U << SIGKILL)) {
+            tcb->security.pending_signals &= ~(1U << SIGKILL);
+            terminate_task(tcb->scheduler.id);
+            return;
+        }
+
+        // 快速检测：是否有未屏蔽的可处理信号
+        uint32_t actionable = tcb->security.pending_signals & ~(tcb->security.signal_mask);
         if (!actionable)
             return;
 
-        // 存在可处理信号，原地提取并清空待处理位
-        uint32_t pending = tcb->security.pending_signals;
-        tcb->security.pending_signals = 0;
-
+        // 逐位消费而非一次性清零 pending_signals：开中断执行 handler 期间
+        // 新到达或尚未处理的信号仍保留在位图中，不因嵌套调度/终止而丢失。
         for (int sig = 1; sig < TaskControlBlock::NUM_SIG_ACTIONS; sig++) {
-            if (pending & (1U << sig)) {
-                // 如果该信号被屏蔽，且不是 SIGKILL，那么不处理，重新排入位图
-                if (sig != SIGKILL && sigismember(&tcb->security.signal_mask, sig)) {
-                    tcb->security.pending_signals |= (1U << sig);
-                    continue;
+            if (tcb->scheduler.state == TaskState::Terminated || tcb->scheduler.state == TaskState::Unallocated)
+                return;
+            if (tcb->security.pending_signals & (1U << SIGKILL)) {
+                tcb->security.pending_signals &= ~(1U << SIGKILL);
+                terminate_task(tcb->scheduler.id);
+                return;
+            }
+            if (!(tcb->security.pending_signals & (1U << sig)))
+                continue;
+            if (sigismember(&tcb->security.signal_mask, sig))
+                continue;
+
+            tcb->security.pending_signals &= ~(1U << sig);
+
+            SignalAction action = tcb->security.sig_actions[sig];
+            if (action.sa_handler) {
+                uint32_t old_mask = tcb->security.signal_mask;
+                tcb->security.signal_mask |= action.sa_mask;
+
+                if (!(action.sa_flags & SA_NODEFER)) {
+                    sigaddset(&tcb->security.signal_mask, sig);
                 }
 
-                if (sig == SIGKILL) {
-                    terminate_task(tcb->scheduler.id);
-                    return; // 终止后不再执行其它处理函数
+                if (action.sa_flags & SA_RESETHAND) {
+                    tcb->security.sig_actions[sig].sa_handler = nullptr;
                 }
 
-                SignalAction action = tcb->security.sig_actions[sig];
-                if (action.sa_handler) {
-                    uint32_t old_mask = tcb->security.signal_mask;
-                    tcb->security.signal_mask |= action.sa_mask;
+                // 调用 handler 时开中断，执行完毕后恢复中断
+                Arch::irq_restore(guard.saved_flags_);
+                action.sa_handler(sig);
+                guard.saved_flags_ = Arch::irq_save();
 
-                    if (!(action.sa_flags & SA_NODEFER)) {
-                        sigaddset(&tcb->security.signal_mask, sig);
-                    }
+                // handler 执行期间任务可能已被终止或槽位回收，不得再改写其 signal_mask
+                if (tcb->scheduler.state == TaskState::Terminated || tcb->scheduler.state == TaskState::Unallocated)
+                    return;
 
-                    if (action.sa_flags & SA_RESETHAND) {
-                        tcb->security.sig_actions[sig].sa_handler = nullptr;
-                    }
-
-                    // 调用 handler 时开中断，执行完毕后恢复中断
-                    Arch::irq_restore(guard.saved_flags_);
-                    action.sa_handler(sig);
-                    guard.saved_flags_ = Arch::irq_save();
-
-                    tcb->security.signal_mask = old_mask;
-                }
+                tcb->security.signal_mask = old_mask;
             }
         }
     }
@@ -664,6 +685,7 @@ public:
 
         target.security.pending_signals |= (1U << sig);
         if (target.scheduler.state == TaskState::Sleeping) {
+            target.scheduler.sleep_ticks = 0;
             set_task_state(target.scheduler.id, TaskState::Ready);
         } else if (target.scheduler.state == TaskState::Blocked_On_Notify) {
             if (target.ipc.waiting_endpoint != nullptr) {
@@ -686,10 +708,16 @@ public:
     // 消除上下文切换时的竞争状态。
     // =========================================================================
     void drop_self_privilege() {
-        IrqGuard guard;
-        uint32_t current_task_id = g_current_tcb_ptr ? g_current_tcb_ptr->scheduler.id : 0;
-        TaskControlBlock& tcb = tasks[current_task_id];
-        tcb.privilege = 1; // 1 = User privilege
+        {
+            IrqGuard guard;
+            if (!g_current_tcb_ptr)
+                return;
+            g_current_tcb_ptr->privilege = 1; // 1 = User privilege
+        }
+        // 必须在 IrqGuard 恢复 BASEPRI/PRIMASK 后再执行 CONTROL.nPRIV=1：
+        // ARMv6-M/ARMv7-M 在非特权线程态写 BASEPRI/PRIMASK 会被硬件静默忽略，
+        // 在临界区内降权会导致系统中断永久锁死。若两步之间发生 PendSV 切换，
+        // 恢复时 PendSV 会按 tcb.privilege=1 进入非特权态，随后的 msr 为无害 NOP。
         Arch::set_privilege(1);
     }
 
@@ -735,6 +763,7 @@ public:
 
             // ── O(1) 寻找最高可运行优先级（硬件 CLZ 指令加速） ──
             uint32_t next_task = current_task_id;
+            bool found_allowed = false;
             uint32_t mask = ready_bitmask;
             while (mask != 0) {
                 int p = Arch::find_highest_bit(mask);
@@ -745,15 +774,21 @@ public:
                 if (head >= 0 && static_cast<uint32_t>(head) < task_count &&
                     tasks[head].scheduler.state == TaskState::Ready && frame_scheduler_is_task_allowed(p)) {
                     next_task = static_cast<uint32_t>(head);
+                    found_allowed = true;
                     break;
                 }
                 mask &= ~(1u << p);
             }
 
-            // ── 一级兜底：若帧感知拦截了所有优先级，且当前任务非就绪，则退回到 Idle ──
-            if (next_task == current_task_id && tasks[current_task_id].scheduler.state != TaskState::Ready) {
+            // ── 一级兜底：若帧感知拦截了所有优先级（含当前低优任务自身被拦截或已阻塞），退回到 Idle ──
+            const bool current_disallowed =
+                !found_allowed &&
+                !frame_scheduler_is_task_allowed(static_cast<uint8_t>(tasks[current_task_id].scheduler.current_priority));
+            if (!found_allowed &&
+                (tasks[current_task_id].scheduler.state != TaskState::Ready || current_disallowed)) {
                 const int32_t idle_head = ready_head[0];
-                if ((ready_bitmask & (1u << 0)) && idle_head >= 0 && static_cast<uint32_t>(idle_head) < task_count) {
+                if ((ready_bitmask & (1u << 0)) && idle_head >= 0 && static_cast<uint32_t>(idle_head) < task_count &&
+                    tasks[idle_head].scheduler.state == TaskState::Ready) {
                     next_task = static_cast<uint32_t>(idle_head);
                 }
             }
@@ -804,13 +839,11 @@ public:
                 }
             }
 
-            // ── 上下文切换与运行周期记账 ──
+            // ── 上下文切换与运行周期记账（无符号模减天然兼容 32 位 DWT_CYCCNT 回绕）──
             uint32_t now_cycle = Arch::get_cycle();
             if (g_current_tcb_ptr && g_current_tcb_ptr->scheduler.last_dispatched_cycle != 0) {
-                if (now_cycle >= g_current_tcb_ptr->scheduler.last_dispatched_cycle) {
-                    g_current_tcb_ptr->scheduler.total_runtime_cycles +=
-                        (now_cycle - g_current_tcb_ptr->scheduler.last_dispatched_cycle);
-                }
+                g_current_tcb_ptr->scheduler.total_runtime_cycles +=
+                    (now_cycle - g_current_tcb_ptr->scheduler.last_dispatched_cycle);
             }
 
             if (next_task != current_task_id) {
@@ -823,6 +856,11 @@ public:
                 }
                 Arch::trigger_context_switch();
             } else {
+                // 若此前已悬挂 PendSV 指向其他任务（但本轮重新裁定继续运行当前任务），
+                // 必须同步回写 g_next_tcb_ptr，避免 PendSV 切入陈旧/已挂起的 TCB。
+                if (g_next_tcb_ptr != nullptr && g_next_tcb_ptr != &tasks[current_task_id]) {
+                    g_next_tcb_ptr = &tasks[current_task_id];
+                }
                 tasks[current_task_id].scheduler.last_dispatched_cycle = now_cycle;
             }
 
@@ -842,15 +880,21 @@ public:
         if (!current) {
             return;
         }
-        // 转换 ms → ticks，向上取整避免 sleep_ms(1) 在低 tick 频率下变成 0 tick
+        if (ms == 0) {
+            schedule();
+            return;
+        }
+        // 转换 ms → ticks，向上取整避免 sleep_ms(1) 在低 tick 频率下变成 0 tick，并饱和防 32 位回绕
+        uint64_t ticks64 = (static_cast<uint64_t>(ms) * TICK_RATE_HZ + 999u) / 1000u;
         current->scheduler.sleep_ticks =
-            static_cast<uint32_t>((static_cast<uint64_t>(ms) * TICK_RATE_HZ + 999u) / 1000u);
+            (ticks64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : static_cast<uint32_t>(ticks64);
         set_task_state(current->scheduler.id, TaskState::Sleeping);
         schedule(); // 状态更新后立即让出 CPU
     }
 
     // 由 SysTick 中断调用：滴答计数器驱动唤醒逻辑
     void tick_update() {
+        IrqGuard guard; // 防止更高优先级外设 ISR 抢占 SysTick 造成 sleep_ticks 竞态下溢
         if (g_current_tcb_ptr && g_current_tcb_ptr->scheduler.state != TaskState::Unallocated) {
             g_current_tcb_ptr->scheduler.total_runtime_ticks++;
             if (g_current_tcb_ptr->scheduler.id == 0) {
@@ -900,10 +944,16 @@ public:
 
     // 1. 预测未来：扫描所有休眠/等待超时中的任务，找出最快要醒来的那个时间差
     uint32_t get_expected_idle_ticks() {
+        IrqGuard guard;
         uint32_t min_ticks = 0xFFFFFFFF; // 初始设为无限大
 
         for (uint32_t i = 0; i < task_count; i++) {
-            if (tasks[i].scheduler.sleep_ticks > 0 && tasks[i].scheduler.sleep_ticks < min_ticks) {
+            const bool is_timed_waiter =
+                (tasks[i].scheduler.state == TaskState::Sleeping) ||
+                (tasks[i].ipc.state == auroraos::kernel::IpcState::Sending ||
+                 tasks[i].ipc.state == auroraos::kernel::IpcState::Receiving ||
+                 tasks[i].ipc.state == auroraos::kernel::IpcState::ReplyBlocked);
+            if (is_timed_waiter && tasks[i].scheduler.sleep_ticks > 0 && tasks[i].scheduler.sleep_ticks < min_ticks) {
                 min_ticks = tasks[i].scheduler.sleep_ticks;
             }
         }
@@ -912,6 +962,7 @@ public:
 
     // 2. 补偿跳过的时间：Tickless 睡眠醒来后，批量扣除休眠任务与 IPC 超时任务的等待时间
     void compensate_ticks(uint32_t skipped_ticks) {
+        IrqGuard guard;
         for (uint32_t i = 0; i < task_count; i++) {
             if (tasks[i].scheduler.state == TaskState::Sleeping && tasks[i].scheduler.sleep_ticks > 0) {
                 if (tasks[i].scheduler.sleep_ticks > skipped_ticks) {
@@ -977,10 +1028,17 @@ public:
             tcb->ipc.waiting_endpoint->cancel_waiter(tcb, endpoint_reason);
             tcb->ipc.waiting_endpoint = nullptr;
         }
+        // 无论是否挂在端点队列上（含 AwaitReply 非阻塞调用），必须彻底清理自身 IPC 状态，
+        // 避免终态任务收到迟到 Endpoint::reply() 触发写坏 reply_buf 或复活僵尸任务。
+        tcb->ipc.state = auroraos::kernel::IpcState::Ready;
+        tcb->ipc.msg_buf = nullptr;
+        tcb->ipc.reply_buf = nullptr;
+        tcb->ipc.ipc_ret_slot = nullptr;
+        tcb->ipc.pending_sender_id_out = nullptr;
+        tcb->ipc.pending_badge_out = nullptr;
 
-        // 2. 唤醒所有处于 ReplyBlocked 且等待本任务应答的发送方：
-        //    它们已不在端点队列中（waiting_endpoint 指向的是它们 call 的端点），
-        //    若不显式清理，本任务消亡后它们将以无限超时永久挂起。
+        // 2. 唤醒所有处于 ReplyBlocked 且等待本任务应答的发送方，并清理 AwaitReply 发送方：
+        //    它们已不在端点队列中，若不显式清理，本任务消亡或槽位复用后会产生冻结/误投递。
         for (uint32_t i = 0; i < task_count; ++i) {
             TaskControlBlock& t = tasks[i];
             if (&t == tcb || t.scheduler.state == TaskState::Unallocated)
@@ -988,6 +1046,10 @@ public:
             if (t.ipc.state == auroraos::kernel::IpcState::ReplyBlocked && t.ipc.receiver_id == tcb->scheduler.id &&
                 t.ipc.waiting_endpoint != nullptr) {
                 t.ipc.waiting_endpoint->cancel_waiter(&t, auroraos::kernel::IpcStatus::ReceiverDead);
+            } else if (t.ipc.state == auroraos::kernel::IpcState::AwaitReply && t.ipc.receiver_id == tcb->scheduler.id) {
+                t.ipc.state = auroraos::kernel::IpcState::Ready;
+                t.ipc.status = auroraos::kernel::IpcStatus::ReceiverDead;
+                t.ipc.reply_buf = nullptr;
             }
         }
 

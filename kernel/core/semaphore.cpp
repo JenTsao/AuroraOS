@@ -44,9 +44,8 @@ bool Semaphore::wait(uint32_t timeout_ticks) {
             } else {
                 Scheduler::instance().set_task_state(current->scheduler.id, TaskState::Suspended);
             }
+            Scheduler::instance().schedule();
         }
-
-        Scheduler::instance().schedule();
     }
 }
 
@@ -63,7 +62,10 @@ void Semaphore::signal(bool in_isr) {
     bool trigger_reschedule = false;
     {
         IrqGuard guard;
-        count_++;
+        // 防止有符号 int 溢出回绕为 INT_MIN 导致信号量永久死锁
+        if (count_ < 0x7FFFFFFF) {
+            count_++;
+        }
         while (!wait_queue_.empty()) {
             TaskControlBlock* t = wait_queue_.dequeue();
             if (t && (t->scheduler.state == TaskState::Suspended || t->scheduler.state == TaskState::Sleeping)) {

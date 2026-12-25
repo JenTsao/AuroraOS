@@ -10,6 +10,7 @@ uintptr_t GicV2::cpu_base_ = 0;
 // Registers offset
 constexpr uint32_t GICD_CTLR = 0x000;
 constexpr uint32_t GICD_ISENABLER = 0x100;
+constexpr uint32_t GICD_ITARGETSR = 0x800;
 constexpr uint32_t GICC_CTLR = 0x0000;
 constexpr uint32_t GICC_PMR = 0x0004;
 constexpr uint32_t GICC_IAR = 0x000C;
@@ -31,9 +32,19 @@ void GicV2::init(uintptr_t dist_base, uintptr_t cpu_base) {
 }
 
 void GicV2::enable_interrupt(uint32_t int_id) {
-    uint32_t reg_offset = (int_id / 32) * 4;
-    uint32_t bit = int_id % 32;
-    *reinterpret_cast<volatile uint32_t*>(dist_base_ + GICD_ISENABLER + reg_offset) = (1 << bit);
+    // SPIs (int_id >= 32) 必须配置 GICD_ITARGETSR 路由到 CPU0 (0x01)
+    if (int_id >= 32u) {
+        const uint32_t target_reg = (int_id / 4u) * 4u;
+        const uint32_t byte_shift = (int_id % 4u) * 8u;
+        volatile uint32_t* itarget = reinterpret_cast<volatile uint32_t*>(dist_base_ + GICD_ITARGETSR + target_reg);
+        uint32_t val = *itarget;
+        val &= ~(0xFFu << byte_shift);
+        val |= (0x01u << byte_shift);
+        *itarget = val;
+    }
+    uint32_t reg_offset = (int_id / 32u) * 4u;
+    uint32_t bit = int_id % 32u;
+    *reinterpret_cast<volatile uint32_t*>(dist_base_ + GICD_ISENABLER + reg_offset) = (1u << bit);
 }
 
 uint32_t GicV2::acknowledge_interrupt() {

@@ -2,6 +2,7 @@
 #define AURORA_POWER_WAKE_LOCK_REGISTRY_HPP
 
 #include <stdint.h>
+#include "../arch_api.hpp"
 
 // ========================================================
 // WakeLock 类型
@@ -45,6 +46,7 @@ public:
     }
 
     bool acquire(uint32_t holder_id, WakeLockType type = WakeLockType::PARTIAL, uint32_t timeout_ms = NO_TIMEOUT) {
+        ScopedIrqLock lock;
         Entry* free_slot = nullptr;
         for (int i = 0; i < MAX_HOLDERS; ++i) {
             Entry& e = entries_[i];
@@ -53,11 +55,14 @@ public:
                     return false; // 资源上限：拒绝而不是回绕
                 }
                 e.ref_count++;
-                // 升级为更强的类型（SCREEN 覆盖 PARTIAL），并刷新超时窗口
+                // 升级为更强的类型（SCREEN 覆盖 PARTIAL）；超时窗口只可延长不可缩短，
+                // 防止嵌套短超时 acquire 覆盖外层永久锁 (NO_TIMEOUT) 或更长超时锁。
                 if (type == WakeLockType::SCREEN) {
                     e.type = WakeLockType::SCREEN;
                 }
-                e.remaining_ms = timeout_ms;
+                if (e.remaining_ms != NO_TIMEOUT && (timeout_ms == NO_TIMEOUT || timeout_ms > e.remaining_ms)) {
+                    e.remaining_ms = timeout_ms;
+                }
                 total_locks_++;
                 return true;
             }
@@ -81,6 +86,7 @@ public:
 
     // 释放一次引用；引用归零后槽位回收。未登记的 holder 返回 false。
     bool release(uint32_t holder_id) {
+        ScopedIrqLock lock;
         for (int i = 0; i < MAX_HOLDERS; ++i) {
             Entry& e = entries_[i];
             if (!e.active || e.holder_id != holder_id) {
@@ -102,6 +108,7 @@ public:
 
     // 持有者退出/被杀时的一次性清理：释放其全部引用
     void release_all(uint32_t holder_id) {
+        ScopedIrqLock lock;
         for (int i = 0; i < MAX_HOLDERS; ++i) {
             Entry& e = entries_[i];
             if (!e.active || e.holder_id != holder_id) {
@@ -120,6 +127,7 @@ public:
     // 系统心跳驱动：递减带超时的锁并回收过期项。
     // 返回本次因超时而释放的锁数量（可用于诊断泄漏）。
     int on_tick(uint32_t delta_ms) {
+        ScopedIrqLock lock;
         int expired = 0;
         for (int i = 0; i < MAX_HOLDERS; ++i) {
             Entry& e = entries_[i];
@@ -193,6 +201,7 @@ public:
     }
 
     void reset() {
+        ScopedIrqLock lock;
         for (int i = 0; i < MAX_HOLDERS; ++i) {
             clear_slot(entries_[i]);
         }
@@ -200,6 +209,16 @@ public:
     }
 
 private:
+    struct ScopedIrqLock {
+        uint32_t saved;
+        ScopedIrqLock() : saved(Arch::irq_save()) {}
+        ~ScopedIrqLock() {
+            Arch::irq_restore(saved);
+        }
+        ScopedIrqLock(const ScopedIrqLock&) = delete;
+        ScopedIrqLock& operator=(const ScopedIrqLock&) = delete;
+    };
+
     struct Entry {
         uint32_t holder_id;
         uint16_t ref_count;

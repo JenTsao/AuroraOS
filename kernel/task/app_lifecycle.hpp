@@ -34,18 +34,39 @@ struct AppControlBlock {
         state = new_state;
         switch (new_state) {
         case AppState::FOREGROUND:
+            tcb->scheduler.base_priority = TaskPriority::Realtime;
             Scheduler::instance().set_task_priority(tid, TaskPriority::Realtime); // 提升至渲染特权级
-            Scheduler::instance().set_task_state(tid, TaskState::Ready);
+            // 仅在任务未挂在 Endpoint/WaitQueue 上时恢复 Ready，避免把阻塞在
+            // IPC 或信号量/互斥锁队列中的任务强行拉起导致幽灵队列条目或栈 UAF。
+            if (tcb->ipc.waiting_endpoint == nullptr && tcb->scheduler.waiting_queue == nullptr) {
+                tcb->scheduler.sleep_ticks = 0;
+                Scheduler::instance().set_task_state(tid, TaskState::Ready);
+            }
             break;
-        case AppState::BACKGROUND:
-            Scheduler::instance().set_task_priority(tid, TaskPriority::Low); // 降级为后台处理级
+        case AppState::BACKGROUND: {
+            tcb->scheduler.base_priority = TaskPriority::Low;
+            // 降级基础优先级的同时尊重活跃互斥锁 PIP/IPCP 贡献，防止优先级反转
+            uint8_t effective = static_cast<uint8_t>(TaskPriority::Low);
+            uint8_t mutex_prio = Mutex::held_priority_contribution(tcb);
+            if (mutex_prio > effective) {
+                effective = mutex_prio;
+            }
+            Scheduler::instance().set_task_priority(tid, static_cast<TaskPriority>(effective));
             break;
+        }
         case AppState::SUSPENDED: {
             // 强行永久挂起调度并释放持有的互斥锁：复用内核统一清理路径
             // （kernel/core/mutex.cpp），它负责唤醒等待者、恢复 PIP 优先级并
             // 把任务从其等待的互斥锁中摘除，避免手动遍历 held_mutexes 时
             // force_unlock 改链导致的 next 失效。
+            if (tcb->ipc.waiting_endpoint != nullptr) {
+                tcb->ipc.waiting_endpoint->cancel_waiter(tcb, auroraos::kernel::IpcStatus::Interrupted);
+            }
             kernel_release_task_mutexes(tid);
+            if (tcb->scheduler.waiting_queue != nullptr) {
+                tcb->scheduler.waiting_queue->remove(tcb);
+            }
+            tcb->scheduler.sleep_ticks = 0;
             // 注意：lfs_file_t 等资源的释放需要对接 FS 层，此处可增加回调或事件通知
             Scheduler::instance().set_task_state(tid, TaskState::Suspended);
             break;

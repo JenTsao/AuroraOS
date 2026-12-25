@@ -93,20 +93,41 @@ bool SyscallValidator::validate_user_ptr(const void* ptr, size_t len,
         return true;
 
     if (task != nullptr) {
-        // (1) 检查任务栈底水印与私有栈基址
+        const bool is_user = (task->privilege == static_cast<uint32_t>(TaskPrivilege::User));
+        auto hits_disabled_srd = [](uintptr_t range_start, uintptr_t range_end, uintptr_t region_base,
+                                    size_t region_size, uint8_t srd_mask) noexcept -> bool {
+            if (srd_mask == 0u || region_size < 256u) {
+                return false;
+            }
+            const size_t sub_size = region_size >> 3;
+            const size_t first_sub = static_cast<size_t>((range_start - region_base) / sub_size);
+            const size_t last_sub = static_cast<size_t>((range_end - 1u - region_base) / sub_size);
+            for (size_t s = first_sub; s <= last_sub && s < 8u; ++s) {
+                if ((srd_mask & (1u << s)) != 0u) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // (1) 检查任务栈底水印与私有栈基址（用户态强制检查 MPU SRD 禁用子区，防止内核代写栈哨兵区）
         uintptr_t stack_base = task->memory.stack_base;
         size_t stack_size = (task->memory.size_pow2 > 0 && task->memory.size_pow2 < 32)
                                 ? (static_cast<size_t>(1) << task->memory.size_pow2)
                                 : 0;
 
         if (stack_size > 0 && p >= stack_base && end <= stack_base + stack_size) {
-            return true;
+            if (!is_user || !hits_disabled_srd(p, end, stack_base, stack_size, task->memory.subregion_disable)) {
+                return true;
+            }
         }
 
         if (task->stack_canary_ptr != nullptr) {
             uintptr_t canary_addr = reinterpret_cast<uintptr_t>(task->stack_canary_ptr);
             if (stack_size > 0 && p >= canary_addr && end <= canary_addr + stack_size) {
-                return true;
+                if (!is_user || !hits_disabled_srd(p, end, canary_addr, stack_size, task->memory.subregion_disable)) {
+                    return true;
+                }
             }
         }
 
@@ -117,7 +138,10 @@ bool SyscallValidator::validate_user_ptr(const void* ptr, size_t len,
                                  ? (static_cast<size_t>(1) << task->memory.mpu_sandbox.size_pow2)
                                  : 0;
             if (sb_size > 0 && p >= sb_base && end <= sb_base + sb_size) {
-                return true;
+                if (!is_user ||
+                    !hits_disabled_srd(p, end, sb_base, sb_size, task->memory.mpu_sandbox.subregion_disable)) {
+                    return true;
+                }
             }
         }
 
@@ -137,12 +161,21 @@ bool SyscallValidator::validate_user_ptr(const void* ptr, size_t len,
                     all_mapped_valid = false;
                     break;
                 }
-                // 若需要写权限，必须具备 Write 标志
+                // 若需要写权限，必须具备 Write 标志；只读访问须具备 Read 标志
                 if (need_write && !test_flags(flags, MapFlags::Write)) {
                     all_mapped_valid = false;
                     break;
                 }
-                cur_va += MMU_PAGE_SIZE;
+                if (!need_write && !test_flags(flags, MapFlags::Read)) {
+                    all_mapped_valid = false;
+                    break;
+                }
+                const uintptr_t next_va = cur_va + MMU_PAGE_SIZE;
+                if (next_va < cur_va) {
+                    // 顶页回绕防护：已验证包含 end 的最高虚拟页
+                    break;
+                }
+                cur_va = next_va;
             }
             if (all_mapped_valid) {
                 return true;

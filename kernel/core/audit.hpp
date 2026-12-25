@@ -91,20 +91,29 @@ struct AuditRule {
 // ============================================================
 class AuditLogNode : public VNode {
 public:
-    void set_buffer(const AuditEntry* buf, int capacity, volatile int* count) {
+    void set_buffer(const AuditEntry* buf, int capacity, volatile uint32_t* count) {
         buffer_ = buf;
         capacity_ = capacity;
         count_ = count;
     }
 
     int read(char* buf, int len, int offset, void* /*priv*/) override {
-        if (!buffer_ || !count_)
+        if (!buf)
+            return -1;
+        if (len <= 0 || offset < 0)
             return 0;
+        if (!buffer_ || !count_ || capacity_ <= 0) {
+            buf[0] = '\0';
+            return 0;
+        }
 
-        int total = *count_;
-        int readable = (total > capacity_) ? capacity_ : total;
-        if (offset >= readable)
+        const uint32_t total = *count_;
+        const uint32_t cap = static_cast<uint32_t>(capacity_);
+        const uint32_t readable = (total > cap) ? cap : total;
+        if (static_cast<uint32_t>(offset) >= readable) {
+            buf[0] = '\0';
             return 0;
+        }
 
         int pos = 0;
         auto app_s = [&](const char* s) {
@@ -125,10 +134,11 @@ public:
                 buf[pos++] = tmp[--i];
         };
 
-        // 从 offset 开始遍历（最新条目在前）
-        int idx = readable - 1 - offset;
-        while (idx >= 0 && pos < len - 80) {
-            const AuditEntry& e = buffer_[idx % capacity_];
+        // 从 offset 开始按时间倒序遍历（最新条目在前，兼容环形缓冲区回绕）
+        uint32_t step = static_cast<uint32_t>(offset);
+        while (step < readable && pos < len - 80) {
+            const uint32_t ring_idx = (total - 1u - step) % cap;
+            const AuditEntry& e = buffer_[ring_idx];
 
             app_u(e.timestamp);
             app_s("\t");
@@ -148,7 +158,7 @@ public:
             app_u(e.arg1);
             app_s("\n");
 
-            --idx;
+            ++step;
         }
 
         buf[pos] = '\0';
@@ -158,7 +168,7 @@ public:
 private:
     const AuditEntry* buffer_ = nullptr;
     int capacity_ = 0;
-    volatile int* count_ = nullptr;
+    volatile uint32_t* count_ = nullptr;
 
     static const char* event_name_(uint8_t ev) {
         switch (static_cast<AuditEvent>(ev)) {
@@ -347,6 +357,7 @@ public:
 
     // 注册一条审计规则（供 Lua 绑定调用）
     bool add_rule(const AuditRule& rule) {
+        IrqGuard guard;
         for (int i = 0; i < kMaxRules; ++i) {
             if (!rules_[i].active) {
                 rules_[i] = rule;
@@ -360,12 +371,14 @@ public:
     // 移除规则（按索引）
     void remove_rule(int index) {
         if (index >= 0 && index < kMaxRules) {
+            IrqGuard guard;
             rules_[index].active = false;
         }
     }
 
     // 清空所有规则
     void clear_rules() {
+        IrqGuard guard;
         for (int i = 0; i < kMaxRules; ++i) {
             rules_[i].active = false;
         }
@@ -373,64 +386,16 @@ public:
 
     // 评估所有规则（在每条记录写入后自动调用）
     void evaluate_rules(const AuditEntry& entry) {
-        for (int i = 0; i < kMaxRules; ++i) {
-            const AuditRule& rule = rules_[i];
-            if (!rule.active)
-                continue;
-
-            // 事件类型筛选
-            if (rule.event_filter != 0xFF && rule.event_filter != entry.event) {
-                continue;
-            }
-
-            // TID 筛选
-            if (rule.tid_filter != 0 && rule.tid_filter != entry.task_id) {
-                continue;
-            }
-
-            // 路径模式匹配
-            if (rule.path_pattern[0] != '\0' && entry.path[0] != '\0') {
-                if (!path_match_(entry.path, rule.path_pattern)) {
-                    continue;
-                }
-            }
-
-            // 阈值检查（在时间窗口内统计匹配次数）
-            if (rule.threshold_count > 0) {
-                uint32_t window_start = entry.timestamp - (rule.threshold_ms * 1000 / 1000); // ms→ticks（假设1ms/tick）
-                int match_count = 0;
-                int total = write_count_;
-                int limit = (total > kRingCapacity) ? kRingCapacity : total;
-                for (int j = 0; j < limit; ++j) {
-                    int idx = (total - 1 - j) % kRingCapacity;
-                    if (idx < 0)
-                        idx += kRingCapacity;
-                    const AuditEntry& hist = ring_buffer_[idx];
-
-                    if (hist.timestamp < window_start)
-                        break; // 超出窗口
-
-                    if (rule.event_filter == 0xFF || rule.event_filter == hist.event) {
-                        if (rule.tid_filter == 0 || rule.tid_filter == hist.task_id) {
-                            ++match_count;
-                        }
-                    }
-                }
-
-                if (match_count < rule.threshold_count)
-                    continue;
-            }
-
-            // 执行规则动作
-            execute_rule_action_(rule, entry);
-        }
+        IrqGuard guard;
+        evaluate_rules_(entry, guard);
     }
 
     // ---- 查询接口 ----
 
     int get_entry_count() const {
-        int total = write_count_;
-        return (total > kRingCapacity) ? kRingCapacity : total;
+        const uint32_t total = write_count_;
+        const uint32_t cap = static_cast<uint32_t>(kRingCapacity);
+        return static_cast<int>((total > cap) ? cap : total);
     }
 
     const AuditEntry* get_entry(int index) const {
@@ -465,7 +430,7 @@ private:
     static constexpr int kMaxRules = 16;
 
     AuditEntry ring_buffer_[kRingCapacity]{};
-    volatile int write_count_ = 0;
+    volatile uint32_t write_count_ = 0;
     AuditLogNode audit_log_node_;
     bool initialized_ = false;
 
@@ -474,7 +439,7 @@ private:
     // 写入环形缓冲区（关中断保护，ISR 安全）
     void push_entry_(const AuditEntry& entry) {
         IrqGuard guard;
-        int idx = write_count_ % kRingCapacity;
+        const uint32_t idx = write_count_ % static_cast<uint32_t>(kRingCapacity);
         ring_buffer_[idx] = entry;
         ++write_count_;
 
@@ -484,13 +449,13 @@ private:
 
     // 规则评估（在关中断中调用）
     void evaluate_rules_(const AuditEntry& entry, IrqGuard& guard) {
-        // 复制到栈再做匹配，避免长时间关中断
+        // 复制到栈再做匹配，避免规则数组被并发修改
         AuditRule local_rules[kMaxRules];
         for (int i = 0; i < kMaxRules; ++i) {
             local_rules[i] = rules_[i];
         }
-        // 可以在这里开中断，但为了简单先保持
 
+        const uint32_t cap = static_cast<uint32_t>(kRingCapacity);
         for (int i = 0; i < kMaxRules; ++i) {
             const AuditRule& rule = local_rules[i];
             if (!rule.active)
@@ -501,27 +466,30 @@ private:
             if (rule.tid_filter != 0 && rule.tid_filter != entry.task_id)
                 continue;
 
-            if (rule.path_pattern[0] != '\0' && entry.path[0] != '\0') {
-                if (!path_match_(entry.path, rule.path_pattern))
+            // 若规则指定了路径模式，无路径事件（entry.path[0] == '\0'）不得跳过过滤直接命中
+            if (rule.path_pattern[0] != '\0') {
+                if (entry.path[0] == '\0' || !path_match_(entry.path, rule.path_pattern))
                     continue;
             }
 
             if (rule.threshold_count > 0) {
-                uint32_t window_ticks = rule.threshold_ms; // ms ≈ ticks
+                const uint32_t window_ticks = rule.threshold_ms; // ms ≈ ticks
                 int match_count = 0;
-                int total = write_count_;
-                int limit = (total > kRingCapacity) ? kRingCapacity : total;
-                for (int j = 0; j < limit; ++j) {
-                    int idx = (total - 1 - j) % kRingCapacity;
-                    if (idx < 0)
-                        idx += kRingCapacity;
+                const uint32_t total = write_count_;
+                const uint32_t limit = (total > cap) ? cap : total;
+                for (uint32_t j = 0; j < limit; ++j) {
+                    const uint32_t idx = (total - 1u - j) % cap;
                     const AuditEntry& hist = ring_buffer_[idx];
+                    // 无符号模差兼容启动初期（timestamp < window_ticks）与 32 位回绕
                     if (entry.timestamp - hist.timestamp > window_ticks)
                         break;
 
                     if (rule.event_filter == 0xFF || rule.event_filter == hist.event) {
                         if (rule.tid_filter == 0 || rule.tid_filter == hist.task_id) {
-                            ++match_count;
+                            if (rule.path_pattern[0] == '\0' ||
+                                (hist.path[0] != '\0' && path_match_(hist.path, rule.path_pattern))) {
+                                ++match_count;
+                            }
                         }
                     }
                 }
@@ -535,26 +503,28 @@ private:
     }
 
     void execute_rule_action_(const AuditRule& rule, const AuditEntry& entry) {
-        // 生成告警条目
-        AuditEntry alert{};
-        alert.timestamp = get_tick_();
-        alert.task_id = entry.task_id;
-        alert.event = static_cast<uint8_t>(AuditEvent::AuditAlert);
-        alert.result = 1;         // 告警
-        alert.arg0 = entry.event; // 触发事件
-        alert.arg1 = entry.arg0;  // 触发参数
-        alert.path[0] = '\0';
+        // action == 0 语义为"仅记录"，不生成冗余告警条目
+        if (rule.action >= 1) {
+            AuditEntry alert{};
+            alert.timestamp = get_tick_();
+            alert.task_id = entry.task_id;
+            alert.event = static_cast<uint8_t>(AuditEvent::AuditAlert);
+            alert.result = 1;         // 告警
+            alert.arg0 = entry.event; // 触发事件
+            alert.arg1 = entry.arg0;  // 触发参数
+            alert.path[0] = '\0';
 
-        // 将告警写入缓冲区
-        int idx = write_count_ % kRingCapacity;
-        ring_buffer_[idx] = alert;
-        ++write_count_;
+            const uint32_t idx = write_count_ % static_cast<uint32_t>(kRingCapacity);
+            ring_buffer_[idx] = alert;
+            ++write_count_;
+        }
 
-        // 如果是终止任务动作
+        // 如果是终止任务动作，必须经由统一 terminate_task 路径回收互斥锁/IPC/CSpace/VASP
         if (rule.action >= 2) {
             TaskControlBlock* tcb = Scheduler::instance().get_task_by_id(entry.task_id);
-            if (tcb && tcb->scheduler.state != TaskState::Terminated) {
-                Scheduler::instance().set_task_state(tcb->scheduler.id, TaskState::Terminated);
+            if (tcb && tcb->scheduler.state != TaskState::Terminated &&
+                tcb->scheduler.state != TaskState::Unallocated) {
+                Scheduler::instance().terminate_task(tcb->scheduler.id);
             }
         }
     }

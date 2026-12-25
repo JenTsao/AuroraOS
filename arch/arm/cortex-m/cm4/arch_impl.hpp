@@ -30,7 +30,9 @@ inline void wait_for_interrupt() {
 //   [--- 硬件异常帧 (8 words) ---]  [--- 软件保存 (8 words) ---]
 // =====================================================================
 inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_space, uint32_t stack_size) {
-    uint32_t* top = stack_space + (stack_size / sizeof(uint32_t));
+    // AAPCS 8 字节栈顶对齐
+    uintptr_t top_addr = (reinterpret_cast<uintptr_t>(stack_space) + stack_size) & ~static_cast<uintptr_t>(7u);
+    uint32_t* top = reinterpret_cast<uint32_t*>(top_addr);
 
     top--;
     *top = XPSR_THUMB; // xPSR
@@ -46,19 +48,19 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
 }
 
 // =====================================================================
-// 引导第一个任务
+// 引导第一个任务（先在特权态 cpsie i 再 msr control 降权，"+r" 标记 ldm 写回）
 // =====================================================================
 [[noreturn]] inline void start_first_task(uint32_t* stack_ptr, void (*entry_point)(), uint32_t privilege = 0) {
     __asm__ volatile("ldm  %0!, {r4-r11}  \n\t"
                      "msr  psp, %0        \n\t"
                      "mov  r0, #2         \n\t"
                      "orr  r0, r0, %2     \n\t"
+                     "cpsie i             \n\t"
                      "msr  control, r0   \n\t"
                      "isb                 \n\t"
-                     "cpsie i             \n\t"
                      "bx   %1             \n\t"
-                     :
-                     : "r"(stack_ptr), "r"(reinterpret_cast<uint32_t>(entry_point)), "r"(privilege)
+                     : "+r"(stack_ptr)
+                     : "r"(reinterpret_cast<uint32_t>(entry_point)), "r"(privilege & 1u)
                      : "r0", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "memory");
     __builtin_unreachable();
 }

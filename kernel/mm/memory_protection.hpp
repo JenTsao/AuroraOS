@@ -63,7 +63,7 @@ public:
 
     bool protect_task_stack(TaskControlBlock* task) noexcept override {
         if (!task) return false;
-        if (task->memory.size_pow2 >= 8) {
+        if (task->memory.size_pow2 >= 8u && task->memory.size_pow2 < 32u) {
             uint8_t srd = MPU::calculate_stack_srd_mask(
                 1u << task->memory.size_pow2,
                 task->memory.size_pow2,
@@ -85,8 +85,20 @@ public:
             return false;
         }
         if (!task || size == 0) return false;
+
+        // 将 size 同步更新到 size_pow2（向上对齐到 2 的幂且落在 MPU 有效范围 [5..17]）
+        uint8_t pow2 = 5;
+        while (pow2 < 17 && (static_cast<size_t>(1) << pow2) < size) {
+            ++pow2;
+        }
+        if ((static_cast<size_t>(1) << pow2) < size) {
+            return false;
+        }
+
         task->memory.stack_base = base;
+        task->memory.size_pow2 = pow2;
         task->memory.mpu_sandbox.stack_base = base;
+        task->memory.mpu_sandbox.size_pow2 = pow2;
         task->memory.mpu_sandbox.version++;
         task->memory.mpu_sandbox.seal();
         return true;

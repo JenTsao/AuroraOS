@@ -103,10 +103,14 @@ bool OtaManager::unpack_from_vfs(const char* filepath) {
     }
 
     // 防整数溢出的边界检查 (image_size = payload size, 不含 header; 按 4 字节对齐后不得超出分区)
-    // 注意先校验 part_size >= sizeof(FirmwareHeader)，避免小分区时减法下溢放行超包写入。
-    uint32_t aligned_payload_size = ((header.image_size + 3) / 4) * 4;
-    if (header.image_size == 0 || part_size < sizeof(FirmwareHeader) ||
-        aligned_payload_size > part_size - sizeof(FirmwareHeader)) {
+    // 先检查 header.image_size > UINT32_MAX - 3u 防止 (image_size + 3) 回绕成 0 绕过校验。
+    if (header.image_size == 0 || header.image_size > 0xFFFFFFFCu || part_size < sizeof(FirmwareHeader)) {
+        kernel_uart_print("[OTA] Image too large for partition\r\n");
+        close(fd);
+        return false;
+    }
+    uint32_t aligned_payload_size = ((header.image_size + 3u) / 4u) * 4u;
+    if (aligned_payload_size > part_size - sizeof(FirmwareHeader)) {
         kernel_uart_print("[OTA] Image too large for partition\r\n");
         close(fd);
         return false;
@@ -120,25 +124,40 @@ bool OtaManager::unpack_from_vfs(const char* filepath) {
     }
 
     // Write body in chunks (skipping header for now)
-    // alignas + memcpy：避免把 1 字节对齐的栈缓冲 reinterpret_cast 成
-    // uint32_t*（对齐违规 UB + 严格别名违规，DS-11）。
+    // alignas + memcpy：避免把 1 字节对齐的栈缓冲 reinterpret_cast 成 uint32_t*（DS-11）。
+    // 同时对非 4 字节对齐的短读（short read）做余字节缓冲，防止在镜像中间错误注入 0 填充字节。
     alignas(4) uint8_t buffer[256];
     uint32_t current_offset = part_b_offset + sizeof(FirmwareHeader);
     uint32_t remaining = header.image_size;
+    size_t buffered = 0;
 
     while (remaining > 0) {
-        int to_read = remaining > sizeof(buffer) ? sizeof(buffer) : remaining;
-        memset(buffer, 0, sizeof(buffer)); // 清零防止最后不满 4 字节时写入脏数据
-        bytes_read = read(fd, buffer, to_read);
+        size_t space = sizeof(buffer) - buffered;
+        int to_read = static_cast<int>(remaining > space ? space : remaining);
+        bytes_read = read(fd, buffer + buffered, to_read);
         if (bytes_read <= 0)
             break;
 
-        uint32_t words = (static_cast<uint32_t>(bytes_read) + 3) / 4;
+        buffered += static_cast<size_t>(bytes_read);
+        remaining -= static_cast<uint32_t>(bytes_read);
+
+        // 仅写入完整的 4 字节字；只有读完最后一字节 (remaining == 0) 时才对尾字节补 0 刷出。
+        size_t full_bytes = (remaining == 0) ? buffered : (buffered & ~static_cast<size_t>(3u));
+        if (full_bytes == 0) {
+            continue;
+        }
+        if (remaining == 0 && (buffered & 3u) != 0) {
+            size_t padded = (buffered + 3u) & ~static_cast<size_t>(3u);
+            memset(buffer + buffered, 0, padded - buffered);
+            full_bytes = padded;
+        }
+
+        uint32_t words = static_cast<uint32_t>(full_bytes / 4u);
         for (size_t i = 0; i < words; ++i) {
             uint32_t word;
             memcpy(&word, &buffer[i * 4], sizeof(word));
-            uint32_t target_addr = current_offset + (static_cast<uint32_t>(i) * 4);
-            if (target_addr + 4 > part_b_offset + part_size || !write_flash_word(target_addr, word)) {
+            uint32_t target_addr = current_offset + (static_cast<uint32_t>(i) * 4u);
+            if (target_addr + 4u > part_b_offset + part_size || !write_flash_word(target_addr, word)) {
                 kernel_uart_print("[OTA] Flash write failed\r\n");
                 close(fd);
                 erase_partition(part_b_offset, part_size);
@@ -146,11 +165,12 @@ bool OtaManager::unpack_from_vfs(const char* filepath) {
             }
         }
 
-        // 必须按实际写入的 word 数量推进 flash 偏移，而非按读取字节数推进。
-        // 否则当 bytes_read 非 4 字节对齐时，后续 write_flash_word 的地址将未对齐，
-        // 导致 TM4C123 flash 控制器写入失败或数据损坏。
-        current_offset += words * 4;
-        remaining -= bytes_read;
+        current_offset += words * 4u;
+        size_t leftover = (remaining == 0) ? 0u : (buffered - full_bytes);
+        if (leftover > 0) {
+            memmove(buffer, buffer + full_bytes, leftover);
+        }
+        buffered = leftover;
     }
 
     close(fd);
@@ -170,9 +190,15 @@ bool OtaManager::unpack_from_vfs(const char* filepath) {
 
     // Finally, write header (status = UPDATE_PENDING) now that image is valid
     header.status = FirmwareStatus::UPDATE_PENDING;
-    uint32_t* header_words = reinterpret_cast<uint32_t*>(&header);
+    const uint8_t* header_bytes = reinterpret_cast<const uint8_t*>(&header);
     for (size_t i = 0; i < sizeof(FirmwareHeader) / 4; ++i) {
-        write_flash_word(part_b_offset + (i * 4), header_words[i]);
+        uint32_t word;
+        memcpy(&word, header_bytes + (i * 4), sizeof(word));
+        if (!write_flash_word(part_b_offset + static_cast<uint32_t>(i * 4), word)) {
+            kernel_uart_print("[OTA] Failed to write firmware header\r\n");
+            erase_partition(part_b_offset, part_size);
+            return false;
+        }
     }
 
     kernel_uart_print("[OTA] Unpack successful, rebooting...\r\n");

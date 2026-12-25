@@ -150,6 +150,7 @@ void MemManage_Handler(void) {
     volatile uint32_t* mmfar = reinterpret_cast<volatile uint32_t*>(0xE000ED34U);
     uint32_t cfsr_val = *cfsr;
     uint32_t mmfar_val = *mmfar;
+    *cfsr = cfsr_val; // W1C 清除已锁存的故障位，避免污染后续故障诊断
     uart_puts("\r\n[MemManage_Handler] Memory Protection Violation Detected! \r\n");
     uart_puts("CFSR = ");
     aurora_dbg_print_hex(cfsr_val);
@@ -160,11 +161,15 @@ void MemManage_Handler(void) {
     uart_puts("Access Denied! Offending thread terminated by kernel.\r\n");
 
     TaskControlBlock* current = Scheduler::instance().get_current_tcb();
-    if (current) {
-        current->scheduler.state = TaskState::Terminated;
+    if (!current) {
+        while (true) {}
     }
-
+    Scheduler::instance().terminate_task(current->scheduler.id);
     Scheduler::instance().schedule();
+    // 若无可切换的其它就绪任务，必须停机而非返回原违规指令引发无限 MemManage 循环
+    if (g_next_tcb_ptr == nullptr || g_next_tcb_ptr == current) {
+        while (true) {}
+    }
     return;
 }
 
@@ -193,8 +198,10 @@ static inline uint32_t aurora_fault_read_reg(uint32_t addr) {
     return *reinterpret_cast<volatile uint32_t*>(addr);
 }
 
-// CFSR (0xE000ED28) 位域。分三段：低 8 位 UsageFault，中 8 位 BusFault，
-// 高 16 位 MemManageFault。
+// CFSR (0xE000ED28) 位域（ARMv7-M ARM §B3.2.15）：
+//   [7:0]   MMFSR (MemManage)
+//   [15:8]  BFSR  (BusFault)
+//   [31:16] UFSR  (UsageFault)
 static void aurora_dump_cfsr(uint32_t cfsr) {
     uart_puts("  CFSR bits: ");
     if (cfsr == 0) {
@@ -207,12 +214,12 @@ static void aurora_dump_cfsr(uint32_t cfsr) {
         const char* name;
     };
 
-    // 按位从低到高打印，读者可直接对照 ARMv7-M 架构手册 Table 段落。
     const Flag flags[] = {
-        {0, "IACCVIOL"},      {1, "DACCVIOL"},        {3, "UNSTKERR(US)"}, {4, "STKERR(US)"},     {5, "LSPERR(US)"},
-        {7, "BFARVALID(US)"}, {8, "PRECISERR"},       {9, "IMPRECISERR"},  {10, "UNSTKERR(BUS)"}, {11, "STKERR(BUS)"},
-        {12, "LSPERR(BUS)"},  {13, "BFARVALID(BUS)"}, {15, "MMARVALID"},   {16, "MLSTERR"},       {17, "MSTKERR"},
-        {18, "MLSPERR"},      {19, "MMARVALID(MM)"},
+        {0, "IACCVIOL(MM)"},      {1, "DACCVIOL(MM)"},    {3, "MUNSTKERR(MM)"}, {4, "MSTKERR(MM)"},
+        {5, "MLSPERR(MM)"},       {7, "MMARVALID(MM)"},   {8, "IBUSERR(BUS)"},  {9, "PRECISERR(BUS)"},
+        {10, "IMPRECISERR(BUS)"}, {11, "UNSTKERR(BUS)"},  {12, "STKERR(BUS)"},  {13, "LSPERR(BUS)"},
+        {15, "BFARVALID(BUS)"},   {16, "UNDEFINSTR(US)"}, {17, "INVSTATE(US)"}, {18, "INVPC(US)"},
+        {19, "NOCP(US)"},         {24, "UNALIGNED(US)"},  {25, "DIVBYZERO(US)"},
     };
     bool any = false;
     for (const Flag& f : flags) {
@@ -250,17 +257,15 @@ static void aurora_dump_fault_context() {
     uart_puts("  HFSR = ");
     aurora_dbg_print_hex(hfsr);
     uart_puts("\r\n");
+    // ARMv7-M ARM §B3.2.16 HFSR: bit31=DEBUGEVT, bit30=FORCED, bit1=VECTTBL
     uart_puts("  HFSR bits: ");
     if ((hfsr & (1u << 31)) != 0) {
-        uart_puts("VECTOR(escalated from lower-priority fault) ");
-    }
-    if ((hfsr & (1u << 30)) != 0) {
         uart_puts("DEBUGEVT ");
     }
-    if ((hfsr & (1u << 1)) != 0) {
-        uart_puts("FORCED ");
+    if ((hfsr & (1u << 30)) != 0) {
+        uart_puts("FORCED(escalated from lower-priority fault) ");
     }
-    if ((hfsr & (1u << 0)) != 0) {
+    if ((hfsr & (1u << 1)) != 0) {
         uart_puts("VECTTBL(read of vector table failed) ");
     }
     uart_puts("\r\n");
@@ -300,22 +305,17 @@ static void aurora_dump_fault_context() {
 
     uart_puts("  LR  = ");
     aurora_dbg_print_hex(frame->lr);
-    // 压栈的 LR 存的是 EXC_RETURN，其位域直接说明上次异常返回为什么失败。
+    // 压栈的 LR 存的是 EXC_RETURN（bit4 == 0 表示 FPU 帧活跃，1 表示无 FPU 帧）
     if ((frame->lr & 0xFFFFFFF0u) == 0xFFFFFFF0u) {
         uart_puts("  <EXC_RETURN: ");
         uart_puts((frame->lr & 0x4u) ? "thread/PSP, " : "handler/MSP, ");
-        uart_puts((frame->lr & 0x10u) ? "FPU-active" : "no-FPU");
+        uart_puts((frame->lr & 0x10u) ? "no-FPU" : "FPU-active");
         uart_puts(">");
     }
     uart_puts("\r\n");
 
     uart_puts("  PC  = ");
     aurora_dbg_print_hex(frame->pc);
-    // Thumb 指令地址 bit0 恒为 1。异常返回时若 bit0 为 0，硬件会因
-    // 「返回未对齐 PC」直接升 HardFault——Cortex-M7 上这是明确禁止的。
-    if ((frame->pc & 1u) == 0) {
-        uart_puts("  <!! PC THUMB BIT CLEAR - return to misaligned address>");
-    }
     uart_puts("\r\n");
 
     uart_puts("  xPSR= ");
@@ -374,11 +374,14 @@ extern "C" void MemManage_Handler_C(uint32_t cfsr_val) {
     uart_puts("Access Denied! Offending thread terminated by kernel.\r\n");
 
     TaskControlBlock* current = Scheduler::instance().get_current_tcb();
-    if (current) {
-        current->scheduler.state = TaskState::Terminated;
+    if (!current) {
+        while (true) {}
     }
-
+    Scheduler::instance().terminate_task(current->scheduler.id);
     Scheduler::instance().schedule();
+    if (g_next_tcb_ptr == nullptr || g_next_tcb_ptr == current) {
+        while (true) {}
+    }
 }
 #endif
 }

@@ -17,41 +17,45 @@ extern "C" {
 #include <sys/types.h> // off_t, useconds_t
 
 int open(const char* path, int flags, ...) {
-    // 审计路径校验（DS-06）：审计钩子会无校验地读取 path[0..14]。
-    // 用户态传入的恶意/错误指针会在内核态解引用任意地址 → BusFault/HardFault，
-    // 或借 /proc/audit_log 泄漏内核内存。校验失败时向审计层传 nullptr
-    // （record_path 已有空指针分支），路径拒绝后 errno 置 EFAULT。
-    bool path_readable = true;
-    {
+    // 审计与 VFS 路径校验（DS-06）：对用户态任务逐字节校验直至 '\0'（上限 256 字节），
+    // 校验失败时必须立即中止并置 EFAULT，绝不把非法指针继续传入 VfsManager::open()。
+    bool path_readable = (path != nullptr);
+    if (path_readable) {
         TaskControlBlock* audit_cur = Scheduler::instance().get_current_tcb();
         // 仅约束 User 特权任务的指针来源（Kernel 任务可访问内核数据段/堆，
         // 且 ota 等内核组件以内核字符串调用 open()）。
-        if (audit_cur && audit_cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) &&
-            !auroraos::kernel::SyscallValidator::validate_user_ptr(path, 16, audit_cur, false)) {
-            path_readable = false;
+        if (audit_cur && audit_cur->privilege == static_cast<uint32_t>(TaskPrivilege::User)) {
+            constexpr size_t MAX_PATH_CHECK = 256u;
+            bool found_nul = false;
+            for (size_t i = 0; i < MAX_PATH_CHECK; ++i) {
+                if (!auroraos::kernel::SyscallValidator::validate_user_ptr(path + i, 1, audit_cur, false)) {
+                    break;
+                }
+                if (path[i] == '\0') {
+                    found_nul = true;
+                    break;
+                }
+            }
+            path_readable = found_nul;
         }
     }
-    const char* audit_path = path_readable ? path : nullptr;
+    if (!path_readable) {
+        AUDIT_HOOK_OPEN(nullptr, -1, flags);
+        errno = EFAULT;
+        return -1;
+    }
 
 #ifdef CONFIG_VFS
     int res = VfsManager::instance().open(path, flags);
-    AUDIT_HOOK_OPEN(audit_path, res, flags);
+    AUDIT_HOOK_OPEN(path, res, flags);
     if (res < 0) {
-        if (!path_readable) {
-            errno = EFAULT;
-        } else {
-            errno = ENOENT;
-        }
+        errno = ENOENT;
         return -1;
     }
     return res;
 #else
-    AUDIT_HOOK_OPEN(audit_path, -1, flags);
-    if (!path_readable) {
-        errno = EFAULT;
-    } else {
-        errno = ENOSYS;
-    }
+    AUDIT_HOOK_OPEN(path, -1, flags);
+    errno = ENOSYS;
     return -1;
 #endif
 }
@@ -146,19 +150,28 @@ off_t lseek(int fd, off_t offset, int whence) {
 }
 
 unsigned int sleep(unsigned int seconds) {
-    // 假设 1 tick = 1ms，这里转换为 ticks 延时
-    // 防止无符号整数溢出（UINT32_MAX / 1000 约等于 4294967）
-    if (seconds > 4294967)
-        seconds = 4294967;
-    sys_sleep(seconds * 1000);
+    // SyscallDispatcher::handle_sleep 单次上限 600000ms (600s)；超长休眠分片执行，
+    // 避免 seconds > 600 被内核拒绝而 0 延迟静默返回。
+    constexpr uint32_t kMaxChunkSec = 600u;
+    while (seconds > 0) {
+        const uint32_t chunk = (seconds > kMaxChunkSec) ? kMaxChunkSec : seconds;
+        sys_sleep(chunk * 1000u);
+        seconds -= chunk;
+    }
     return 0;
 }
 
 int usleep(useconds_t usec) {
-    uint32_t ticks = usec / 1000;
-    if (ticks == 0)
-        ticks = 1; // 至少休眠 1 个 tick 让出 CPU
-    sys_sleep(ticks);
+    if (usec == 0) {
+        return 0;
+    }
+    uint32_t ms = static_cast<uint32_t>((static_cast<uint64_t>(usec) + 999ULL) / 1000ULL);
+    constexpr uint32_t kMaxChunkMs = 600000u;
+    while (ms > 0) {
+        const uint32_t chunk = (ms > kMaxChunkMs) ? kMaxChunkMs : ms;
+        sys_sleep(chunk);
+        ms -= chunk;
+    }
     return 0;
 }
 #endif
@@ -170,9 +183,22 @@ struct PosixSemSlot {
 };
 static PosixSemSlot s_posix_sem_pool[MAX_POSIX_SEMAPHORES];
 
+static PosixSemSlot* find_posix_sem_slot(void* handle) {
+    if (!handle) {
+        return nullptr;
+    }
+    Semaphore* s = static_cast<Semaphore*>(handle);
+    for (size_t i = 0; i < MAX_POSIX_SEMAPHORES; ++i) {
+        if (&s_posix_sem_pool[i].sem == s && s_posix_sem_pool[i].in_use) {
+            return &s_posix_sem_pool[i];
+        }
+    }
+    return nullptr;
+}
+
 int sem_init(sem_t* sem, int pshared, unsigned int value) {
     (void)pshared;
-    if (!sem) {
+    if (!sem || value > 0x7FFFFFFFu) {
         errno = EINVAL;
         return -1;
     }
@@ -196,8 +222,21 @@ int sem_wait(sem_t* sem) {
         errno = EINVAL;
         return -1;
     }
-    Semaphore* s = static_cast<Semaphore*>(*sem);
-    return s->wait() ? 0 : -1;
+    Semaphore* s = nullptr;
+    {
+        IrqGuard guard;
+        PosixSemSlot* slot = find_posix_sem_slot(*sem);
+        if (!slot) {
+            errno = EINVAL;
+            return -1;
+        }
+        s = &slot->sem;
+    }
+    if (!s->wait()) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
 }
 
 int sem_trywait(sem_t* sem) {
@@ -205,8 +244,13 @@ int sem_trywait(sem_t* sem) {
         errno = EINVAL;
         return -1;
     }
-    Semaphore* s = static_cast<Semaphore*>(*sem);
-    if (s->try_wait()) {
+    IrqGuard guard;
+    PosixSemSlot* slot = find_posix_sem_slot(*sem);
+    if (!slot) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (slot->sem.try_wait()) {
         return 0;
     }
     errno = EAGAIN;
@@ -218,7 +262,16 @@ int sem_post(sem_t* sem) {
         errno = EINVAL;
         return -1;
     }
-    Semaphore* s = static_cast<Semaphore*>(*sem);
+    Semaphore* s = nullptr;
+    {
+        IrqGuard guard;
+        PosixSemSlot* slot = find_posix_sem_slot(*sem);
+        if (!slot) {
+            errno = EINVAL;
+            return -1;
+        }
+        s = &slot->sem;
+    }
     s->signal();
     return 0;
 }
@@ -228,16 +281,18 @@ int sem_destroy(sem_t* sem) {
         errno = EINVAL;
         return -1;
     }
-    Semaphore* s = static_cast<Semaphore*>(*sem);
     IrqGuard guard;
-    for (size_t i = 0; i < MAX_POSIX_SEMAPHORES; i++) {
-        if (&s_posix_sem_pool[i].sem == s && s_posix_sem_pool[i].in_use) {
-            s_posix_sem_pool[i].in_use = false;
-            *sem = nullptr;
-            return 0;
-        }
+    PosixSemSlot* slot = find_posix_sem_slot(*sem);
+    if (!slot) {
+        errno = EINVAL;
+        return -1;
     }
-    errno = EINVAL;
-    return -1;
+    if (!slot->sem.wait_queue().empty()) {
+        errno = EBUSY;
+        return -1;
+    }
+    slot->in_use = false;
+    *sem = nullptr;
+    return 0;
 }
 }

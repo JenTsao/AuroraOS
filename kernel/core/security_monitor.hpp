@@ -83,23 +83,41 @@ public:
     // Register a task for heartbeat monitoring.
     // timeout_ticks: number of ticks without a beat before declaring dead.
     void register_task(uint32_t task_id, uint32_t timeout_ticks) noexcept {
-        for (auto& e : heartbeat_table_) {
-            if (!e.active) {
-                e.task_id = task_id;
-                e.last_beat_tick = get_tick();
-                e.timeout_ticks = timeout_ticks;
-                e.active = true;
+        bool dropped = false;
+        {
+            IrqGuard guard;
+            HeartbeatEntry* free_slot = nullptr;
+            // 若该 task_id 已登记，原地更新超时与心跳时间，防止重复分配第二个槽位误杀健康任务
+            for (auto& e : heartbeat_table_) {
+                if (e.active && e.task_id == task_id) {
+                    e.last_beat_tick = get_tick();
+                    e.timeout_ticks = timeout_ticks;
+                    return;
+                }
+                if (!e.active && !free_slot) {
+                    free_slot = &e;
+                }
+            }
+            if (free_slot) {
+                free_slot->task_id = task_id;
+                free_slot->last_beat_tick = get_tick();
+                free_slot->timeout_ticks = timeout_ticks;
+                free_slot->active = true;
                 return;
             }
+            // Table full — cannot block in safety path, but the monitoring gap
+            // must not be silent (AGENTS.md §22): surface it and keep a counter.
+            heartbeat_drop_count_++;
+            dropped = true;
         }
-        // Table full — cannot block in safety path, but the monitoring gap
-        // must not be silent (AGENTS.md §22): surface it and keep a counter.
-        heartbeat_drop_count_++;
-        kernel_uart_print("[SECMON] heartbeat table full, register dropped\r\n");
+        if (dropped) {
+            kernel_uart_print("[SECMON] heartbeat table full, register dropped\r\n");
+        }
     }
 
     // Called by a monitored task to signal it is alive.
     void task_heartbeat(uint32_t task_id) noexcept {
+        IrqGuard guard;
         for (auto& e : heartbeat_table_) {
             if (e.active && e.task_id == task_id) {
                 e.last_beat_tick = get_tick();
@@ -174,6 +192,7 @@ public:
                     continue;
                 if (now - e.last_beat_tick > e.timeout_ticks) {
                     all_ok = false;
+                    mon.watchdog_starved_ = true;
                     // Terminate the silent task — 统一终止入口：
                     // 释放端点等待/互斥锁/能力/定时器，防止心跳死亡任务
                     // 把其他任务永久挂起或泄漏内核对象。
@@ -188,11 +207,11 @@ public:
             }
 
             // ── 2. Feed WDT only when everything is healthy ──
-            //    If a task is stuck, we stop feeding; hardware reset follows.
-            if (all_ok) {
+            //    Once a monitored task dies (watchdog_starved_), stop feeding
+            //    persistently so the ~30s hardware WDT actually fires a controlled reset.
+            if (all_ok && !mon.watchdog_starved_) {
                 IWDG::feed();
             }
-            // (If !all_ok, the WDT starves and fires in ~30 s — controlled reset)
 
             // ── 3. Heap pressure check ──
             mon.check_heap_pressure();
@@ -216,6 +235,7 @@ private:
     uint32_t heap_warn_count_ = 0u;
     uint32_t firewall_anomaly_count_ = 0u;
     uint32_t heartbeat_drop_count_ = 0u;
+    bool watchdog_starved_ = false;
 
     // Tasks this monitor itself suspended for heap pressure (Phase 2),
     // so resume only touches what we actually throttled.

@@ -126,8 +126,9 @@ extern "C" void kernel_uart_print(const char* str) {
     uart_puts(str);
 }
 
-void* malloc(size_t /*size*/) {
+void* malloc(size_t size) {
 #ifdef CONFIG_NO_DYNAMIC_ALLOCATION
+    (void)size;
     Arch::disable_interrupts();
     while (true) {} // PANIC: Dynamic allocation is disabled
 #else

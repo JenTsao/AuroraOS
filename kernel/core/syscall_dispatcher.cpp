@@ -138,6 +138,16 @@ void SyscallDispatcher::handle_cap_mint(InterruptFrame* frame) {
     uint32_t dst = frame->arg1;
     uint32_t rights = frame->arg2;
     uint32_t badge = frame->arg3;
+    // 用户态防伪边界：已绑定非零 badge 的能力禁止被重新铸造为其它 badge（防身份伪造）。
+    if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User)) {
+        const Capability* src_cap = CSpace::cap_lookup(cur, src);
+        if (!src_cap || (src_cap->badge != 0 && badge != src_cap->badge)) {
+            uart_puts("[Kernel] SYS_CAP_MINT: re-badging rejected\n");
+            Scheduler::instance().terminate_task(cur->scheduler.id);
+            Scheduler::instance().schedule();
+            return;
+        }
+    }
     if (!CSpace::cap_mint(cur, src, dst, rights, badge)) {
         uart_puts("[Kernel] SYS_CAP_MINT: failed\n");
         Scheduler::instance().terminate_task(cur->scheduler.id);
@@ -151,6 +161,16 @@ void SyscallDispatcher::handle_cap_revoke(InterruptFrame* frame) {
     if (!cur)
         return;
     uint32_t slot = frame->arg0;
+    // 用户态权限边界：无 CAP_RIGHT_GRANT 权限的客户端能力不得撤销全系统同源能力（防 DoS）。
+    if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User)) {
+        const Capability* src_cap = CSpace::cap_lookup(cur, slot);
+        if (!src_cap || !src_cap->rights.grant) {
+            uart_puts("[Kernel] SYS_CAP_REVOKE: grant right required\n");
+            Scheduler::instance().terminate_task(cur->scheduler.id);
+            Scheduler::instance().schedule();
+            return;
+        }
+    }
     if (!CSpace::cap_revoke(cur, slot)) {
         uart_puts("[Kernel] SYS_CAP_REVOKE: failed\n");
         Scheduler::instance().terminate_task(cur->scheduler.id);
@@ -167,12 +187,14 @@ void SyscallDispatcher::handle_cap_grant(InterruptFrame* frame) {
 
     if (!SyscallValidator::validate_user_ptr(desc, sizeof(CapGrantDesc), cur, false)) {
         uart_puts("[Kernel] SYS_CAP_GRANT: invalid desc ptr\n");
+        frame->arg0 = static_cast<uint32_t>(-1);
         return;
     }
 
     TaskControlBlock* target_tcb = Scheduler::instance().get_task_by_id(desc->target_task_id);
     if (!target_tcb) {
         uart_puts("[Kernel] SYS_CAP_GRANT: target task not found\n");
+        frame->arg0 = static_cast<uint32_t>(-1);
         return;
     }
 
@@ -293,34 +315,37 @@ void SyscallDispatcher::handle_sigaction(InterruptFrame* frame) {
         return;
     }
 
-    if (oldact) {
-        if (SyscallValidator::validate_user_ptr(oldact, sizeof(SignalAction), cur, true)) {
-            *oldact = cur->security.sig_actions[sig];
-        } else {
+    if (oldact && !SyscallValidator::validate_user_ptr(oldact, sizeof(SignalAction), cur, true)) {
+        frame->arg0 = static_cast<uint32_t>(-1);
+        return;
+    }
+
+    SignalAction new_act{};
+    if (act) {
+        if (!SyscallValidator::validate_user_ptr(act, sizeof(SignalAction), cur, false)) {
+            frame->arg0 = static_cast<uint32_t>(-1);
+            return;
+        }
+        new_act = *act;
+        // 安全边界（P0）：信号 handler 由内核在 schedule()（SVC/Handler
+        // 特权上下文）中同步调用。用户任务若能注册任意函数指针，等于
+        // 获得以特权态执行任意地址代码的提权原语。User 特权任务注册的
+        // handler 必须位于该任务自身可访问的内存区域内；Kernel 特权任务
+        // （含宿主机测试任务）不受此限。
+        if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) && new_act.sa_handler != nullptr &&
+            !SyscallValidator::validate_user_ptr(reinterpret_cast<const void*>(new_act.sa_handler), 1, cur, false)) {
+            uart_puts("[Kernel] SYS_SIGACTION: handler outside task memory rejected\n");
             frame->arg0 = static_cast<uint32_t>(-1);
             return;
         }
     }
 
+    // 全部输入校验通过后再执行输出与更新，保证失败路径原子性。
+    if (oldact) {
+        *oldact = cur->security.sig_actions[sig];
+    }
     if (act) {
-        if (SyscallValidator::validate_user_ptr(act, sizeof(SignalAction), cur, false)) {
-            SignalAction tmp = *act;
-            // 安全边界（P0）：信号 handler 由内核在 schedule()（SVC/Handler
-            // 特权上下文）中同步调用。用户任务若能注册任意函数指针，等于
-            // 获得以特权态执行任意地址代码的提权原语。User 特权任务注册的
-            // handler 必须位于该任务自身可访问的内存区域内；Kernel 特权任务
-            // （含宿主机测试任务）不受此限。
-            if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) && tmp.sa_handler != nullptr &&
-                !SyscallValidator::validate_user_ptr(reinterpret_cast<const void*>(tmp.sa_handler), 1, cur, false)) {
-                uart_puts("[Kernel] SYS_SIGACTION: handler outside task memory rejected\n");
-                frame->arg0 = static_cast<uint32_t>(-1);
-                return;
-            }
-            cur->security.sig_actions[sig] = tmp;
-        } else {
-            frame->arg0 = static_cast<uint32_t>(-1);
-            return;
-        }
+        cur->security.sig_actions[sig] = new_act;
     }
 
     frame->arg0 = 0;
@@ -335,33 +360,36 @@ void SyscallDispatcher::handle_sigprocmask(InterruptFrame* frame) {
     const uint32_t* set = reinterpret_cast<const uint32_t*>(frame->arg1);
     uint32_t* oldset = reinterpret_cast<uint32_t*>(frame->arg2);
 
-    if (oldset) {
-        if (SyscallValidator::validate_user_ptr(oldset, sizeof(uint32_t), cur, true)) {
-            *oldset = cur->security.signal_mask;
-        } else {
+    if (oldset && !SyscallValidator::validate_user_ptr(oldset, sizeof(uint32_t), cur, true)) {
+        frame->arg0 = static_cast<uint32_t>(-1);
+        return;
+    }
+
+    uint32_t new_mask = 0;
+    if (set) {
+        if (!SyscallValidator::validate_user_ptr(set, sizeof(uint32_t), cur, false)) {
             frame->arg0 = static_cast<uint32_t>(-1);
             return;
         }
+        if (how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK) {
+            frame->arg0 = static_cast<uint32_t>(-1);
+            return;
+        }
+        new_mask = *set;
+        sigdelset(&new_mask, SIGKILL);
+    }
+
+    if (oldset) {
+        *oldset = cur->security.signal_mask;
     }
 
     if (set) {
-        if (SyscallValidator::validate_user_ptr(set, sizeof(uint32_t), cur, false)) {
-            uint32_t new_mask = *set;
-            sigdelset(&new_mask, SIGKILL);
-
-            if (how == SIG_BLOCK) {
-                cur->security.signal_mask |= new_mask;
-            } else if (how == SIG_UNBLOCK) {
-                cur->security.signal_mask &= ~new_mask;
-            } else if (how == SIG_SETMASK) {
-                cur->security.signal_mask = new_mask;
-            } else {
-                frame->arg0 = static_cast<uint32_t>(-1);
-                return;
-            }
-        } else {
-            frame->arg0 = static_cast<uint32_t>(-1);
-            return;
+        if (how == SIG_BLOCK) {
+            cur->security.signal_mask |= new_mask;
+        } else if (how == SIG_UNBLOCK) {
+            cur->security.signal_mask &= ~new_mask;
+        } else if (how == SIG_SETMASK) {
+            cur->security.signal_mask = new_mask;
         }
     }
 
@@ -403,11 +431,12 @@ void SyscallDispatcher::handle_ipc_call(InterruptFrame* frame) {
     if (timeout_ms == 0) {
         timeout_ticks = IPC_NONBLOCK;
     } else if (timeout_ms != IPC_TIMEOUT_INFINITE) {
-        // 饱和换算：TICK_RATE_HZ > 1000 的板级配置下大超时值会被截短，
-        // 导致远早于预期的超时；此处夹取到 UINT32_MAX。
+        // 饱和换算：TICK_RATE_HZ > 1000 时有限超时最多夹取到 IPC_TIMEOUT_INFINITE - 1，
+        // 避免有限超时被静默转换成无限等待。
         uint64_t ticks64 = (static_cast<uint64_t>(timeout_ms) * Scheduler::TICK_RATE_HZ + 999u) / 1000u;
-        timeout_ticks = (ticks64 >= static_cast<uint64_t>(IPC_TIMEOUT_INFINITE)) ? IPC_TIMEOUT_INFINITE
-                                                                                 : static_cast<uint32_t>(ticks64);
+        timeout_ticks = (ticks64 >= static_cast<uint64_t>(IPC_TIMEOUT_INFINITE))
+                            ? (IPC_TIMEOUT_INFINITE - 1u)
+                            : static_cast<uint32_t>(ticks64);
     }
 
     int res = KernelIpc::sys_ipc_call(cur, cap_id, msg, len, reply_buf, max_reply_len, timeout_ticks);
@@ -519,6 +548,11 @@ void SyscallDispatcher::handle_dev_read(InterruptFrame* frame) {
         return;
     }
 
+    if (desc->len > 0x7FFFFFFFu || desc->offset > 0x7FFFFFFFu) {
+        frame->arg0 = static_cast<uint32_t>(-2);
+        return;
+    }
+
     if (desc->len > 0 && !SyscallValidator::validate_user_ptr(desc->buf, desc->len, cur, true)) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
@@ -540,6 +574,11 @@ void SyscallDispatcher::handle_dev_write(InterruptFrame* frame) {
     const DevIoDesc* desc = reinterpret_cast<const DevIoDesc*>(frame->arg0);
 
     if (!SyscallValidator::validate_user_ptr(desc, sizeof(DevIoDesc), cur, false)) {
+        frame->arg0 = static_cast<uint32_t>(-2);
+        return;
+    }
+
+    if (desc->len > 0x7FFFFFFFu || desc->offset > 0x7FFFFFFFu) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
@@ -606,11 +645,19 @@ void SyscallDispatcher::handle_dev_register(InterruptFrame* frame) {
         return;
     }
 
-    // 检查 dev 指针不能位于用户栈空间或用户沙盒空间中
-    if (SyscallValidator::validate_user_ptr(dev, sizeof(Device), cur, false)) {
-        uart_puts("[Kernel] SYS_DEV_REGISTER: user space pointer rejected\n");
-        frame->arg0 = static_cast<uint32_t>(-2);
-        return;
+    // 检查 dev 指针不得位于任何用户特权任务的栈空间、MPU 沙盒或用户 MMU 页中。
+    // 注：cur 自身为 Kernel 特权，直接调用 validate_user_ptr(..., cur, false) 会因
+    // 分支 (4) 放行内核堆/Data/BSS 而反向拒绝全部合法内核设备对象。
+    const int total_tasks = Scheduler::instance().get_task_count();
+    for (int i = 0; i < total_tasks; ++i) {
+        const TaskControlBlock* t = Scheduler::instance().get_task(i);
+        if (t && t->scheduler.state != TaskState::Unallocated && t->scheduler.state != TaskState::Terminated &&
+            t->privilege == static_cast<uint32_t>(TaskPrivilege::User) &&
+            SyscallValidator::validate_user_ptr(dev, sizeof(Device), t, false)) {
+            uart_puts("[Kernel] SYS_DEV_REGISTER: user space pointer rejected\n");
+            frame->arg0 = static_cast<uint32_t>(-2);
+            return;
+        }
     }
 
     bool ok = DeviceRegistry::instance().register_device(dev, rights);

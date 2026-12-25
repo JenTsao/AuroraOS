@@ -30,42 +30,50 @@ public:
 
     // 1. 初始化帧率参数 (默认：手表配置 30FPS = 33ms 窗口)
     void init(uint32_t fps = 30, uint32_t render_task_id = 0) {
+        IrqGuard guard;
         target_fps_ = fps;
-        frame_period_ticks_ = 1000 / fps; // 假定系统底层的 SysTick 为 1ms
+        if (fps == 0) {
+            frame_period_ticks_ = 0xFFFFFFFFu;
+            in_active_render_window_ = false;
+        } else {
+            frame_period_ticks_ = (fps > 1000u) ? 1u : (1000u / fps);
+            in_active_render_window_ = true;
+        }
         current_frame_tick_ = 0;
         total_frames_rendered_ = 0;
         render_task_id_ = render_task_id;
-        in_active_render_window_ = true;
     }
 
     // 2. 核心时钟驱动钩子 (必须由 SysTick_Handler 每次心跳调用)
     void on_tick() {
-        // 【修复 BUG #4】使用临界区保护共享变量，避免在 SysTick ISR 外部
-        // 读取 total_frames_rendered_ 或 in_active_render_window_ 时数据竞争。
-        IrqGuard guard;
-        current_frame_tick_++;
+        bool should_notify = false;
+        uint32_t target_id = 0;
+        {
+            IrqGuard guard;
+            if (target_fps_ == 0)
+                return;
+            current_frame_tick_++;
 
-        // ========================================================
-        // 触发新的 V-Sync 帧周期边界 (每 33ms 触发一次)
-        // ========================================================
-        if (current_frame_tick_ >= frame_period_ticks_) {
-            current_frame_tick_ = 0;
-            total_frames_rendered_++;
-
-            // 新一帧开始！重新拉起高优窗口，压制所有后台任务
-            in_active_render_window_ = true;
-
-            // 零开销发通知唤醒等待中的 UI 渲染任务，准时开工！
-            TaskNotify::give(render_task_id_, 1);
+            if (current_frame_tick_ >= frame_period_ticks_) {
+                current_frame_tick_ = 0;
+                total_frames_rendered_++;
+                in_active_render_window_ = true;
+                should_notify = true;
+                target_id = render_task_id_;
+            }
+        }
+        if (should_notify) {
+            // ISR 上下文：yield=false，不直接触发完整调度
+            TaskNotify::give(target_id, 1, false);
         }
     }
 
     // 3. 供 UI 渲染引擎调用：上报本帧绘制完成 (Render Complete)
     void notify_render_complete() {
-        Arch::disable_interrupts();
-        // 关键动作：关闭帧内渲染窗口，正式切入“帧间 (Inter-Frame)”空闲期
-        in_active_render_window_ = false;
-        Arch::enable_interrupts();
+        {
+            IrqGuard guard;
+            in_active_render_window_ = false;
+        }
 
         // 立即触发调度，将剩余的 CPU 时间片释放给 NORMAL 和 LOW 的后台任务
         Scheduler::instance().schedule();
@@ -73,15 +81,27 @@ public:
 
     // 4. 供 UI 渲染引擎调用：绘制完后挂起休眠，等待下一次 V-Sync 信号
     void wait_for_next_frame() {
-        notify_render_complete();
+        bool already_pending = false;
+        {
+            IrqGuard guard;
+            TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+            if (cur && cur->ipc.notify_pending) {
+                already_pending = true;
+            } else {
+                in_active_render_window_ = false;
+            }
+        }
+        if (!already_pending) {
+            Scheduler::instance().schedule();
+        }
         // 利用上面写好的零开销任务通知，阻塞直到下个 33ms 边界到位
         TaskNotify::take(true);
     }
 
     // 5. 任务创建辅助接口：自动将任务归类到蓝河优先级
     uint32_t create_frame_task(void (*entry)(void), uint32_t* stack, uint32_t stack_size, TaskPriority prio) {
-        Scheduler::instance().create_task(entry, stack, stack_size, prio);
-        return Scheduler::instance().get_task_count() - 1; // 返回当前注册的 TID
+        TaskControlBlock* tcb = Scheduler::instance().create_task(entry, stack, stack_size, prio);
+        return tcb ? tcb->scheduler.id : FrameSchedulerV2::INVALID_TASK_ID;
     }
 
     // 6. 调度器过滤钩子：在 schedule() 挑选下一个任务时应用“预算约束”

@@ -39,12 +39,14 @@ bool CSpace::cap_insert(TaskControlBlock* task, uint32_t slot_id, const Capabili
     // 观测/修复位图，delete-then-write 中间态会造成位图与槽位不一致。
     IrqGuard guard;
 
-    cap_delete(task, slot_id);
-
-    task->security.cspace[slot_id] = cap;
+    // 先 retain 新对象再 cap_delete 旧槽位：若原位替换同一对象的唯一引用，
+    // 先 release 会把 ref_count 降至 0 并触发 destroy()，随后 retain 造成 UAF。
     if (cap.object) {
         cap.object->retain();
     }
+    cap_delete(task, slot_id);
+
+    task->security.cspace[slot_id] = cap;
     task->security.occupied_mask |= (1u << slot_id);
     return true;
 }
@@ -85,6 +87,8 @@ bool CSpace::cap_delete(TaskControlBlock* task, uint32_t slot_id) {
         cap.object->release();
     }
     cap.type = CapType::Null;
+    cap.rights = {0, 0, 0, 0};
+    cap.badge = 0;
     cap.object = nullptr;
     task->security.occupied_mask &= ~(1u << slot_id);
     return true;
@@ -103,12 +107,13 @@ bool CSpace::cap_derive_internal(TaskControlBlock* task, uint32_t src_slot, uint
     if (src_slot == dst_slot)
         return false;
 
+    // cspace 检查与修改必须全部处于同一 IrqGuard 内，避免检查与拷贝之间
+    // src_slot 被异步撤销/删除导致写入 Null 幻影槽位（TOCTOU）。
+    IrqGuard guard;
+
     const Capability& src_cap = task->security.cspace[src_slot];
     if (src_cap.type == CapType::Null)
         return false;
-
-    // cspace 修改原子于中断（见 cap_insert 注释）。
-    IrqGuard guard;
 
     bool req_r = rights & CAP_RIGHT_READ;
     bool req_w = rights & CAP_RIGHT_WRITE;
@@ -119,15 +124,19 @@ bool CSpace::cap_derive_internal(TaskControlBlock* task, uint32_t src_slot, uint
         return false;
     }
 
+    // Retain before cap_delete(dst) in case dst held the only other reference to the same object
+    KernelObject* obj = src_cap.object;
+    const CapType src_type = src_cap.type;
+    if (obj) {
+        obj->retain();
+    }
+
     // Before overwriting dst_cap, release if it holds something
     cap_delete(task, dst_slot);
 
     Capability& dst_cap = task->security.cspace[dst_slot];
-    dst_cap.type = src_cap.type;
-    dst_cap.object = src_cap.object;
-    if (dst_cap.object) {
-        dst_cap.object->retain();
-    }
+    dst_cap.type = src_type;
+    dst_cap.object = obj;
     dst_cap.rights.read = req_r;
     dst_cap.rights.write = req_w;
     dst_cap.rights.grant = req_g;
@@ -140,6 +149,7 @@ bool CSpace::cap_derive(TaskControlBlock* task, uint32_t src_slot, uint32_t dst_
     if (!task || !is_valid_slot(src_slot))
         return false;
 
+    IrqGuard guard;
     return cap_derive_internal(task, src_slot, dst_slot, rights, task->security.cspace[src_slot].badge);
 }
 
@@ -200,6 +210,8 @@ bool CSpace::cap_revoke(TaskControlBlock* task, uint32_t slot_id) {
                     t->security.cspace[j].object->release();
                 }
                 t->security.cspace[j].type = CapType::Null;
+                t->security.cspace[j].rights = {0, 0, 0, 0};
+                t->security.cspace[j].badge = 0;
                 t->security.cspace[j].object = nullptr;
                 t->security.occupied_mask &= ~(1u << j);
             }
@@ -221,12 +233,17 @@ bool CSpace::cap_grant(TaskControlBlock* src_task, TaskControlBlock* dst_task, u
     if (src_task == dst_task && src_slot == dst_slot)
         return false;
 
+    // cspace 检查与修改原子于中断，消除 TOCTOU。
+    IrqGuard guard;
+
     const Capability& src_cap = src_task->security.cspace[src_slot];
     if (src_cap.type == CapType::Null)
         return false;
 
-    // cspace 修改原子于中断（见 cap_insert 注释）。
-    IrqGuard guard;
+    // 跨任务转让必须持有 CAP_RIGHT_GRANT 权限：禁止不可转让的能力被转发给其他任务。
+    if (src_task != dst_task && !src_cap.rights.grant) {
+        return false;
+    }
 
     bool req_r = new_rights & CAP_RIGHT_READ;
     bool req_w = new_rights & CAP_RIGHT_WRITE;
@@ -237,14 +254,17 @@ bool CSpace::cap_grant(TaskControlBlock* src_task, TaskControlBlock* dst_task, u
         return false;
     }
 
+    KernelObject* obj = src_cap.object;
+    const CapType src_type = src_cap.type;
+    if (obj) {
+        obj->retain();
+    }
+
     cap_delete(dst_task, dst_slot);
 
     Capability& dst_cap = dst_task->security.cspace[dst_slot];
-    dst_cap.type = src_cap.type;
-    dst_cap.object = src_cap.object;
-    if (dst_cap.object) {
-        dst_cap.object->retain();
-    }
+    dst_cap.type = src_type;
+    dst_cap.object = obj;
     dst_cap.rights.read = req_r;
     dst_cap.rights.write = req_w;
     dst_cap.rights.grant = req_g;

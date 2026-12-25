@@ -17,8 +17,10 @@ public:
 
     void init(int init_count, auroraos::kernel::WaitPolicy policy = auroraos::kernel::WaitPolicy::Priority) {
         IrqGuard guard;
-        count_ = init_count;
+        // 避免重初始化信号量时把仍在 wait_queue_ 中阻塞的任务永久遗留在 Suspended 态
+        wait_queue_.wake_all();
         wait_queue_.clear();
+        count_ = init_count;
         wait_queue_.set_policy(policy);
     }
 

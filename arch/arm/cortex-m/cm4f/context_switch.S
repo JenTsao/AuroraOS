@@ -11,6 +11,7 @@
 .global PendSV_Handler
 .extern g_current_tcb_ptr  /* 声明外部 C++ 全局指针：当前运行的 TCB */
 .extern g_next_tcb_ptr     /* 声明外部 C++ 全局指针：即将运行的 TCB */
+.extern mpu_switch_sandbox /* 动态更新新任务的 MPU 用户沙盒 */
 
 .section .text
 .thumb_func
@@ -56,6 +57,12 @@ restore_context:
     bfi r0, r1, #0, #1          /* 将 r1 的最低位插入 control 的第 0 位 */
     msr control, r0
     isb                         /* 指令同步屏障 */
+
+    /* 切换 MPU 用户沙盒（push 2 词保持 MSP 8 字节对齐） */
+    push {r3, lr}
+    mov r0, r3
+    bl mpu_switch_sandbox
+    pop {r3, lr}
 
     /* 从新任务的 TCB 中加载栈顶指针到 R0 ([tcb+12] = task.stack_ptr) */
     ldr r0, [r3, #12]       /* R0 = g_next_tcb_ptr->task.stack_ptr */

@@ -28,9 +28,9 @@ uint32_t* trap_handler_c(uint32_t* sp) {
             uint64_t target = now + interval;
 
             volatile uint32_t* mtimecmp = reinterpret_cast<volatile uint32_t*>(Arch::CLINT_MTIMECMP);
-            mtimecmp[0] = 0xFFFFFFFF;
-            mtimecmp[1] = static_cast<uint32_t>(target >> 32);
+            mtimecmp[1] = 0xFFFFFFFF;
             mtimecmp[0] = static_cast<uint32_t>(target & 0xFFFFFFFF);
+            mtimecmp[1] = static_cast<uint32_t>(target >> 32);
 
             SysTick_Handler();
         } else if (cause == 3) { // Machine Software Interrupt (Context Switch / PendSV equivalent)

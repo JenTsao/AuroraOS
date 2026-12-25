@@ -147,10 +147,10 @@ restore_context:
     ldmia r0!, {r4-r11}
     msr psp, r0
 
-    // ── 性能度量钩子 ──
-    push {lr}
+    // ── 性能度量钩子（push 2 词保持 MSP 8 字节对齐）──
+    push {r0, lr}
     bl pendsv_metrics_hook
-    pop {lr}
+    pop {r0, lr}
 
     cpsie i
     bx lr

@@ -8,9 +8,9 @@
 
 template <typename T, size_t PoolSize> class MemoryPool {
 private:
-    // 使用对齐字节存储而非 union，避免 T 有非平凡构造函数时 union 默认构造被删除
-    // 空闲时，前 sizeof(void*) 字节复用为 next 指针
-    struct alignas(T) Slot {
+    // 同时满足 T 与 void* 对齐：空闲槽位头部复用为 next 指针，若 alignof(T) < alignof(void*)
+    // 则在 ARMv6-M (M0+) 上解引用 void** 会触发未对齐 HardFault。
+    struct alignas(T) alignas(void*) Slot {
         char storage[sizeof(T) > sizeof(void*) ? sizeof(T) : sizeof(void*)];
     };
 
@@ -68,8 +68,8 @@ public:
         uintptr_t pool_start = reinterpret_cast<uintptr_t>(&buffer_[0]);
         uintptr_t pool_end = pool_start + sizeof(buffer_);
 
-        if (ptr_addr < pool_start || ptr_addr >= pool_end) {
-            return; // 越界指针
+        if (ptr_addr < pool_start || ptr_addr >= pool_end || ((ptr_addr - pool_start) % sizeof(Slot)) != 0) {
+            return; // 越界或未对齐到槽位边界的内部指针
         }
 
         LockGuard lock(pool_mutex_);

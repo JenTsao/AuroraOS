@@ -25,13 +25,17 @@ void Endpoint::finish_waiter(TaskControlBlock* task, IpcStatus status) {
         *task->ipc.ipc_ret_slot = static_cast<uint32_t>(status);
         task->ipc.ipc_ret_slot = nullptr;
     }
-    // sender_id / badge 只有到唤醒时才是本次调用的结果，此前读到的都是残值。
+    // sender_id / badge 仅在成功接收 (Ok) 时回写，避免超时/错误唤醒把旧残值写进用户缓冲区。
     if (task->ipc.pending_sender_id_out != nullptr) {
-        *task->ipc.pending_sender_id_out = task->ipc.sender_id;
+        if (status == IpcStatus::Ok) {
+            *task->ipc.pending_sender_id_out = task->ipc.sender_id;
+        }
         task->ipc.pending_sender_id_out = nullptr;
     }
     if (task->ipc.pending_badge_out != nullptr) {
-        *task->ipc.pending_badge_out = task->ipc.badge;
+        if (status == IpcStatus::Ok) {
+            *task->ipc.pending_badge_out = task->ipc.badge;
+        }
         task->ipc.pending_badge_out = nullptr;
     }
 }
@@ -189,6 +193,7 @@ IpcStatus Endpoint::receive(TaskControlBlock* receiver, void* msg_buf, uint32_t 
 
     receiver->ipc.msg_buf = msg_buf;
     receiver->ipc.max_len = max_len;
+    receiver->ipc.msg_len = 0; // 清理上次接收遗留的 msg_len，防止阻塞路径下误解引用新 msg_buf
     receiver->ipc.status = IpcStatus::Ok;
     receiver->ipc.label_filter = label_filter;
 
@@ -263,9 +268,14 @@ IpcStatus Endpoint::reply(TaskControlBlock* receiver, uint32_t sender_id, void* 
         return IpcStatus::ReceiverDead;
 
     TaskControlBlock& sender = *sender_ptr;
+    // 禁止向已终止或未分配槽位投递应答，避免写入已失效 reply_buf (UAF) 或复活僵尸任务。
+    if (sender.scheduler.state == TaskState::Terminated || sender.scheduler.state == TaskState::Unallocated) {
+        return IpcStatus::ReceiverDead;
+    }
 
     // ReplyBlocked：阻塞 call 等待应答；AwaitReply：非阻塞 call 已投递等待应答。
-    bool awaiting_reply = (sender.ipc.state == IpcState::ReplyBlocked || sender.ipc.state == IpcState::AwaitReply);
+    const bool was_reply_blocked = (sender.ipc.state == IpcState::ReplyBlocked);
+    const bool awaiting_reply = was_reply_blocked || (sender.ipc.state == IpcState::AwaitReply);
     if (awaiting_reply && sender.ipc.receiver_id == receiver->scheduler.id) {
         uint32_t copy_len = (len < sender.ipc.max_len) ? len : sender.ipc.max_len;
         if (copy_len > MAX_IPC_MSG_SIZE)
@@ -282,12 +292,17 @@ IpcStatus Endpoint::reply(TaskControlBlock* receiver, uint32_t sender_id, void* 
         sender.ipc.msg_len = did_copy ? copy_len : 0;
         sender.ipc.state = IpcState::Ready;
         sender.ipc.waiting_endpoint = nullptr;
-        sender.scheduler.sleep_ticks = 0;
-        // sender 早已从自己的 SVC 里让出，应答结果只能靠返回槽送达。
-        finish_waiter(&sender, IpcStatus::Ok);
-
-        // 正确同步调度器状态：唤醒等待 reply 的 sender
-        Scheduler::instance().set_task_state(sender.scheduler.id, TaskState::Ready);
+        if (was_reply_blocked) {
+            sender.scheduler.sleep_ticks = 0;
+            // sender 早已从自己的 SVC 里让出，应答结果只能靠返回槽送达。
+            finish_waiter(&sender, IpcStatus::Ok);
+            // 仅对因 IPC 阻塞的 ReplyBlocked 发送方恢复 Ready；
+            // AwaitReply 任务未阻塞在 IPC 上（可能正在运行或阻塞于互斥锁/信号量/sleep），
+            // 强行置 Ready 会破坏其 WaitQueue 或提前破坏互斥。
+            Scheduler::instance().set_task_state(sender.scheduler.id, TaskState::Ready);
+        } else {
+            sender.ipc.status = IpcStatus::Ok;
+        }
 
         // 【PIP 恢复】应答完毕后，重新计算并恢复 receiver 的动态优先级
         recalculate_receiver_priority(receiver);

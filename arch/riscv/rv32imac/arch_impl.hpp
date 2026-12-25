@@ -59,18 +59,20 @@ inline uint64_t get_mtime() {
 extern "C" void uart_puts(const char*);
 
 inline void systick_init(uint32_t hz) {
-    // Enable Machine Timer Interrupt (MTIE = bit 7) and Machine Software Interrupt (MSIE = bit 3)
-    uint32_t mie_bits = (1 << 7) | (1 << 3);
-    __asm__ volatile("csrs mie, %0" : : "r"(mie_bits) : "memory");
-
     uint64_t now = get_mtime();
     uint32_t interval = (get_cycles_per_us() * 1000000) / hz;
     uint64_t target = now + interval;
 
+    // RISC-V Privileged Spec §3.2.1: RV32 必须先将高字 mtimecmp[1] 置 0xFFFFFFFF，
+    // 再写低字 mtimecmp[0]，最后写高字 mtimecmp[1]，并在设好比较值后再使能 MTIE。
     volatile uint32_t* mtimecmp = reinterpret_cast<volatile uint32_t*>(CLINT_MTIMECMP);
-    mtimecmp[0] = 0xFFFFFFFF; // Prevent spurious
-    mtimecmp[1] = static_cast<uint32_t>(target >> 32);
+    mtimecmp[1] = 0xFFFFFFFF;
     mtimecmp[0] = static_cast<uint32_t>(target & 0xFFFFFFFF);
+    mtimecmp[1] = static_cast<uint32_t>(target >> 32);
+
+    // Enable Machine Timer Interrupt (MTIE = bit 7) and Machine Software Interrupt (MSIE = bit 3)
+    uint32_t mie_bits = (1 << 7) | (1 << 3);
+    __asm__ volatile("csrs mie, %0" : : "r"(mie_bits) : "memory");
     uart_puts("[Arch] systick_init: mtimecmp set\r\n");
 }
 
@@ -91,12 +93,14 @@ inline void start_wakeup_timer(uint32_t ticks) {
 
     uint32_t hz = 1000; // Assuming OS Tick is 1ms
     uint32_t interval = (get_cycles_per_us() * 1000000) / hz;
-    uint64_t target = sleep_start_mtime + (static_cast<uint64_t>(interval) * ticks);
+    uint64_t target = sleep_start_mtime + (static_cast<uint64_t>(interval) * (ticks ? ticks : 1u));
 
     volatile uint32_t* mtimecmp = reinterpret_cast<volatile uint32_t*>(CLINT_MTIMECMP);
-    mtimecmp[0] = 0xFFFFFFFF;
-    mtimecmp[1] = static_cast<uint32_t>(target >> 32);
+    mtimecmp[1] = 0xFFFFFFFF;
     mtimecmp[0] = static_cast<uint32_t>(target & 0xFFFFFFFF);
+    mtimecmp[1] = static_cast<uint32_t>(target >> 32);
+    // RISC-V Spec §3.3.3: wfi 仅在 (mip & mie) != 0 时唤醒，必须重新使能 mie.MTIE
+    enable_systick();
 }
 
 inline uint32_t stop_wakeup_timer() {
@@ -109,9 +113,9 @@ inline uint32_t stop_wakeup_timer() {
     // Restore next normal tick
     uint64_t target = wake_mtime + interval;
     volatile uint32_t* mtimecmp = reinterpret_cast<volatile uint32_t*>(CLINT_MTIMECMP);
-    mtimecmp[0] = 0xFFFFFFFF;
-    mtimecmp[1] = static_cast<uint32_t>(target >> 32);
+    mtimecmp[1] = 0xFFFFFFFF;
     mtimecmp[0] = static_cast<uint32_t>(target & 0xFFFFFFFF);
+    mtimecmp[1] = static_cast<uint32_t>(target >> 32);
 
     return static_cast<uint32_t>(elapsed / interval);
 }
@@ -184,7 +188,8 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
                      "addi sp, sp, 132 \n\t"
                      "mret \n\t"
                      :
-                     : "r"(stack_ptr));
+                     : "r"(stack_ptr)
+                     : "memory");
     __builtin_unreachable();
 }
 
@@ -307,12 +312,31 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
         return;
     }
 
-    // 构造 pmpcfg 字节
-    // A=3(NAPOT) | L=0(未锁定) | R/W/X 来自 ap 低 3 位
-    uint8_t rwx = static_cast<uint8_t>(r.ap & 0x7u);
+    // 构造 pmpcfg 字节：
+    // 将高层语义 AP 常量（0=NONE, 1=PRIV_RW, 3=ALL_RW, 5=PRIV_RO, 6=ALL_RO）
+    // 正确翻译为 RISC-V PMP [X|W|R]，绝不产生非法的 (R=0, W=1) 保留编码；
+    // size_pow2 < 3 使用 A=2 (NA4)，>= 3 使用 A=3 (NAPOT)。
+    uint8_t rwx = 0;
+    switch (r.ap & 0x7u) {
+    case 0b000: // AP_NO_ACCESS
+        rwx = 0u;
+        break;
+    case 0b001: // AP_PRIV_RW
+    case 0b011: // AP_ALL_RW
+        rwx = 0b111u; // R|W|X (X cleared below if execute_never)
+        break;
+    case 0b101: // AP_PRIV_RO
+    case 0b110: // AP_ALL_RO
+        rwx = 0b101u; // R|X
+        break;
+    default:
+        rwx = 0b001u; // 保守降级为只读
+        break;
+    }
     if (r.execute_never)
-        rwx &= ~0x4u;              // 清除 X 位
-    uint8_t cfg = (3u << 3) | rwx; // A=NAPOT
+        rwx &= ~0x4u; // 清除 X 位
+    const uint8_t mode_a = (r.size_pow2 >= 3u) ? (3u << 3) : (2u << 3); // NAPOT vs NA4
+    uint8_t cfg = mode_a | rwx;
     _pmp_set_cfg(idx, cfg);
 
     __asm__ volatile("fence.i" : : : "memory");

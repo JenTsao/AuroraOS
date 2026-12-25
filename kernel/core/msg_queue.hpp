@@ -26,7 +26,9 @@ public:
 
     // 生产者调用：向队列发送消息（追加到队尾）
     void push(const T& item) {
-        spaces_.wait(); // 如果队列满了，生产者会在这里阻塞休眠
+        if (!spaces_.wait()) {
+            return; // 调度器未启动且队列满：绝不覆写未读槽位或破坏信号量容量不变量
+        }
 
         {
             IrqGuard guard;
@@ -40,9 +42,11 @@ public:
 
     // 消费者调用：从队列获取消息
     T pop() {
-        items_.wait(); // 如果队列空了，消费者会在这里阻塞休眠等待
+        T item{};
+        if (!items_.wait()) {
+            return item; // 调度器未启动且队列空：绝不推进 head_ 或多发 spaces_
+        }
 
-        T item;
         {
             IrqGuard guard;
             int current_head = head_;
@@ -71,8 +75,8 @@ public:
         return true;
     }
 
-    // 非阻塞生产者：队列已满时立即返回 false
-    bool try_push(const T& item) {
+    // 非阻塞生产者：队列已满时立即返回 false；ISR 中必须传 in_isr=true 禁止直接调度
+    bool try_push(const T& item, bool in_isr = false) {
         if (!spaces_.try_wait())
             return false; // 队列已满，不阻塞
 
@@ -83,12 +87,12 @@ public:
             tail_ = (current_tail + 1) % Capacity;
         }
 
-        items_.signal();
+        items_.signal(in_isr);
         return true;
     }
 
-    // 非阻塞消费者
-    bool try_pop(T& out) {
+    // 非阻塞消费者；ISR 中必须传 in_isr=true 禁止直接调度
+    bool try_pop(T& out, bool in_isr = false) {
         if (!items_.try_wait())
             return false; // 队列为空，不阻塞
 
@@ -99,7 +103,7 @@ public:
             head_ = (current_head + 1) % Capacity;
         }
 
-        spaces_.signal();
+        spaces_.signal(in_isr);
         return true;
     }
 };

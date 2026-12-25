@@ -77,7 +77,7 @@ AuroraOS 是一个面向资源受限嵌入式终端的研究/开发型 AIOS 平�
 | 目标架构 | ARM Cortex-M0+ / M3 / M4F / M7 (Thumb-2 / ARMv7E-M)、RISC-V 32 (RV32IMAC)、ARMv8-A AArch64（实验性） |
 | 支持板级（6 个） | TI `lm3s6965-qb` (Cortex-M3, QEMU 主仿真平台)、`qemu_rv32_virt` (RV32IMAC, QEMU + virtio)、`qemu_mps2_an500` (Cortex-M7 + FPv5-SP, QEMU + 大内存 AI/Agent 平台)、ST `nucleo_l031k6` (Cortex-M0+, 编译/体积门禁，待真机 HIL)、小米手环 8 `miband8` (Apollo3 M4F, 编译/体积门禁，待真机 HIL)、`qemu_aarch64_virt` (ARMv8-A, 实验性) |
 | 构建系统 | CMake (`>= 3.20`, 严格 ISO C++17) + Kconfig（configure 阶段自动生成至构建目录，支持 `AURORA_KCONFIG_OVERLAY`） |
-| 主机测试 | 983 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **984 项 CTest** |
+| 主机测试 | 1002 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **1003 项 CTest** |
 | CI/CD | GitHub Actions — **5 个工作流共 33 个 Job**（`build.yml` 25 + `driver_htl.yml` 5 + `codeql.yml` 1 + `fuzz-nightly.yml` 1 + `perf.yml` 1；QEMU 串口断言内置于 4 个 QEMU 构建 Job，HIL 均为 QEMU 仿真验证） |
 | 开发语言 | C++17（内核 / 子系统 / UI / AI）+ C（驱动 / lwIP / Lua / QuickJS / NimBLE / LittleFS）+ ARM / RISC-V / AArch64 Assembly |
 | 第三方依赖 | lwIP 2.1.3 · Lua 5.4.6 · LittleFS 2.11.3 (git submodule) · QuickJS 2024-01-13 · Apache NimBLE (git submodule + `3rdparty/nimble_port`) · ed25519 · GoogleTest v1.17.0（仅 host 测试，FetchContent 引入） |
@@ -159,7 +159,7 @@ AuroraOS/
 ├── experimental/         # 实验性研究代码 (GUIX, NFC, 虚拟相机/SoftGPU 设备, WiFi 驱动；稳定代码对 experimental/ 零引用)
 ├── config/               # 构建配置 (kconfig.cmake, 工具链, 链接脚本, 分区表, size_budget.json, presets/, warning_baseline/)
 ├── scripts/              # 自动化脚本 (genconfig.py, qemu_log_check.py, check_arch_layers.py, size_budget.py, warning_gate.py, gen_font.py, llm_proxy.py, hil/htl runner)
-├── tests/                # 验证套件 (983 个 GoogleTest + SdkContractSync = 984 项 CTest, 微基准 tests/bench/, LibFuzzer 靶子)
+├── tests/                # 验证套件 (1002 个 GoogleTest + SdkContractSync = 1003 项 CTest, 微基准 tests/bench/, LibFuzzer 靶子)
 ├── 3rdparty/             # 第三方依赖 (lwIP, Lua, LittleFS, QuickJS, NimBLE, ed25519；nimble_port 为本地适配层)
 ├── DOCS/                 # 架构/移植/硬件/安全/教程文档与项目完成度评估
 ├── .github/workflows/    # GitHub Actions CI 配置 (5 个工作流，33 个 Job)
@@ -198,7 +198,7 @@ AuroraOS/
 | `experimental/` | 实验性 | 探索性研究代码 | GUIX、NFC、虚拟相机/SoftGPU 设备、WiFi 驱动；`NotificationCenter` 与 `BleManager` 已毕业迁入 `services/`，**稳定代码对 `experimental/` 零引用**（`check_arch_layers.py` 门禁保障） |
 | `config/` | 构建配置 | Kconfig/工具链/预算/基线 | `kconfig.cmake`、各架构工具链与链接脚本、分区表、`size_budget.json`、4 份 `presets/*.config`、编译器告警基线 `warning_baseline/`；生成产物输出至构建目录，不入 git |
 | `scripts/` | 工具脚本 | 构建、门禁与代理脚本 | `genconfig.py`、`qemu_log_check.py`、`check_arch_layers.py`、`size_budget.py`、`warning_gate.py`、`verify_boot_image.py`、`gen_font.py`、`llm_proxy.py`、`hil_runner.py`、`driver_htl_runner.py`、`benchmark_runner.py` |
-| `tests/` | 测试 | 宿主机验证与基准 | 983 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（ctest 共 **984** 项）、微基准 `tests/bench/`、LibFuzzer 靶子 `tests/fuzzing/` |
+| `tests/` | 测试 | 宿主机验证与基准 | 1002 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（ctest 共 **1003** 项）、微基准 `tests/bench/`、LibFuzzer 靶子 `tests/fuzzing/` |
 | `3rdparty/` | 第三方依赖 | 外部库与本地端口 | lwIP 2.1.3、Lua 5.4.6、LittleFS 2.11.3 (submodule)、QuickJS 2024-01-13、Apache NimBLE (submodule)、ed25519；`nimble_port/` 为本地 NimBLE 适配层（含 NPL 原子接口）；vendor 源码不手工修改 |
 
 ---
@@ -285,7 +285,7 @@ AuroraOS/
 | 实验性 | GUIX 图形框架 (`experimental/guix/`) | 🚧 | 窗口合成器 + 多态窗口 + 脏矩形差量合并 + 2D 光栅化原语 + Widget 控件树；仅参与 Host 测试编译，未入固件 |
 | 实验性 | NFC 卡模拟 / WiFi 驱动 (`experimental/`) | 🚧 | NFC 控制器抽象与 WiFi 驱动 (RTL8187L/RTL8812AU) 均已实现并通过 Host 编译/测试，缺物理硬件实测 |
 | 实验性 | SoftGPU (`experimental/drivers/gpu/soft_gpu_device.cpp`) | ❌ | `experimental/` 扩展设备仅参与 Host 测试、无固件构建目标；稳定版软 GPU `drivers/gpu/soft_gpu.cpp` 已编入固件 |
-| 工程 | 主机单元测试 (`tests/`) | ✅ | **983 个 GoogleTest + `SdkContractSync` = 984 项 CTest**（覆盖内核调度/同步/IPC/CSpace/内存、VFS/LittleFS/PhotonCache、网络分层/防火墙/扫描器/BLE/SoftBus、NIDS/HIDS/响应、UI/字体/高斯模糊/浮层、Lua/QuickJS、February 端侧/SoftBus/LLM/Agent、RTC/闹钟/RF/安全负向与实验模块，`ctest -R February` 可单独运行） |
+| 工程 | 主机单元测试 (`tests/`) | ✅ | **1002 个 GoogleTest + `SdkContractSync` = 1003 项 CTest**（覆盖内核调度/同步/IPC/CSpace/内存、VFS/LittleFS/PhotonCache、网络分层/防火墙/扫描器/BLE/SoftBus、NIDS/HIDS/响应、UI/字体/高斯模糊/浮层、Lua/QuickJS、February 端侧/SoftBus/LLM/Agent、RTC/闹钟/RF/安全负向与实验模块，`ctest -R February` 可单独运行） |
 | 工程 | CI/CD (GitHub Actions) | ✅ | **33 Jobs / 5 Workflows**：`build.yml` (25) + `driver_htl.yml` (5) + `codeql.yml` (1) + `fuzz-nightly.yml` (1) + `perf.yml` (1)；含 6 目标固件构建、QEMU 串口断言与仿真 HIL、ASAN/UBSAN/TSAN、clang-tidy/cppcheck/CodeQL、告警棘轮、大小预算、Kconfig 矩阵、架构依赖扫描与 gitleaks |
 | 工程 | 性能度量 Metrics (DWT) | ✅ | DWT 采样 + QEMU 基准测试套件 (`scripts/benchmark_runner.py`) + 宿主机微基准 (`tests/bench/`) |
 

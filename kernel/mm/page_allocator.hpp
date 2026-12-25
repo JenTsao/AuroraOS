@@ -19,9 +19,27 @@ public:
     }
 
     void init(void* start_addr, size_t size) {
+        const uintptr_t raw_start = reinterpret_cast<uintptr_t>(start_addr);
+        const uintptr_t raw_end = raw_start + size;
+        if (!start_addr || size < PAGE_SIZE || raw_end < raw_start || raw_start > UINTPTR_MAX - (PAGE_SIZE - 1)) {
+            base_addr_ = 0;
+            total_pages_ = 0;
+            free_pages_ = 0;
+            free_list_head_ = nullptr;
+            return;
+        }
+
         // Align to page boundary
-        uintptr_t start = (reinterpret_cast<uintptr_t>(start_addr) + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-        uintptr_t end = (reinterpret_cast<uintptr_t>(start_addr) + size) & ~(PAGE_SIZE - 1);
+        uintptr_t start = (raw_start + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+        uintptr_t end = raw_end & ~(PAGE_SIZE - 1);
+
+        if (end <= start) {
+            base_addr_ = 0;
+            total_pages_ = 0;
+            free_pages_ = 0;
+            free_list_head_ = nullptr;
+            return;
+        }
 
         base_addr_ = start;
         total_pages_ = (end - start) / PAGE_SIZE;

@@ -50,7 +50,10 @@ public:
     // unmapped). Note: if map() silently overwrites an existing mapping on a
     // page that later succeeds, rollback cannot restore that prior mapping.
     virtual bool map_range(uintptr_t vaddr, uintptr_t paddr, size_t size, MapFlags flags) {
-        if ((vaddr % PAGE_SIZE) != 0 || (paddr % PAGE_SIZE) != 0 || size == 0) {
+        if ((vaddr % PAGE_SIZE) != 0 || (paddr % PAGE_SIZE) != 0 || size == 0 || (size % PAGE_SIZE) != 0) {
+            return false;
+        }
+        if (vaddr + size < vaddr || paddr + size < paddr) {
             return false;
         }
         for (size_t offset = 0; offset < size; offset += PAGE_SIZE) {
@@ -72,7 +75,10 @@ public:
 
     // Unmap a continuous range of pages
     virtual bool unmap_range(uintptr_t vaddr, size_t size) {
-        if ((vaddr % PAGE_SIZE) != 0 || size == 0) {
+        if ((vaddr % PAGE_SIZE) != 0 || size == 0 || (size % PAGE_SIZE) != 0) {
+            return false;
+        }
+        if (vaddr + size < vaddr) {
             return false;
         }
         bool all_ok = true;
@@ -92,7 +98,10 @@ public:
 
     // Change memory protection flags for a range of pages
     virtual bool protect_range(uintptr_t vaddr, size_t size, MapFlags flags) {
-        if ((vaddr % PAGE_SIZE) != 0 || size == 0) {
+        if ((vaddr % PAGE_SIZE) != 0 || size == 0 || (size % PAGE_SIZE) != 0) {
+            return false;
+        }
+        if (vaddr + size < vaddr) {
             return false;
         }
         for (size_t offset = 0; offset < size; offset += PAGE_SIZE) {

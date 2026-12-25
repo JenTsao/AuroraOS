@@ -88,10 +88,17 @@ PageTableEntry* AArch64MmuManager::get_or_allocate_next_level(PageTableEntry* cu
     if (!new_page)
         return nullptr;
 
-    current_entry->clear();
-    current_entry->valid = 1;
-    current_entry->is_table = 1;
-    current_entry->output_addr = (reinterpret_cast<uintptr_t>(new_page) >> 12);
+    // 在本地构造完整描述符，屏障确保新页清零可见后再一次性写入 raw，
+    // 防止硬件页表遍历观测到 valid=1 但 output_addr 仍为 0 的半成品描述符。
+    PageTableEntry desc;
+    desc.clear();
+    desc.valid = 1;
+    desc.is_table = 1;
+    desc.output_addr = (reinterpret_cast<uintptr_t>(new_page) >> 12);
+#if defined(__aarch64__) || defined(ARCH_AARCH64)
+    __asm__ volatile("dsb ishst" : : : "memory");
+#endif
+    current_entry->set_raw(desc.raw());
 
     return reinterpret_cast<PageTableEntry*>(new_page);
 }
@@ -113,49 +120,78 @@ bool AArch64MmuManager::map(uintptr_t vaddr, uintptr_t paddr, MapFlags flags) {
     const uint32_t l2_idx = idx.l2;
     const uint32_t l3_idx = idx.l3;
 
+    const bool alloc_l1 = !l0_table_[l0_idx].valid;
     PageTableEntry* l1_table = get_or_allocate_next_level(&l0_table_[l0_idx]);
     if (!l1_table)
         return false;
 
+    const bool alloc_l2 = !l1_table[l1_idx].valid;
     PageTableEntry* l2_table = get_or_allocate_next_level(&l1_table[l1_idx]);
-    if (!l2_table)
+    if (!l2_table) {
+        if (alloc_l1) {
+            l0_table_[l0_idx].clear();
+            PageAllocator::instance().free_page(l1_table);
+        }
         return false;
+    }
 
     PageTableEntry* l3_table = get_or_allocate_next_level(&l2_table[l2_idx]);
-    if (!l3_table)
+    if (!l3_table) {
+        if (alloc_l2) {
+            l1_table[l1_idx].clear();
+            PageAllocator::instance().free_page(l2_table);
+        }
+        if (alloc_l1) {
+            l0_table_[l0_idx].clear();
+            PageAllocator::instance().free_page(l1_table);
+        }
         return false;
+    }
 
     PageTableEntry& pte = l3_table[l3_idx];
-    pte.clear();
-    pte.valid = 1;
-    pte.is_table = 1; // 1 represents 4KB Page Descriptor at Level 3
-    pte.output_addr = (paddr >> 12);
-    pte.af = 1;       // Access flag
+    const bool was_valid = (pte.valid != 0);
+
+    PageTableEntry new_pte;
+    new_pte.clear();
+    new_pte.valid = 1;
+    new_pte.is_table = 1; // 1 represents 4KB Page Descriptor at Level 3
+    new_pte.output_addr = (paddr >> 12);
+    new_pte.af = 1;       // Access flag
 
     // Memory attributes (MAIR index & shareability)
     if (flags & MapFlags::Device) {
-        pte.attr_indx = MAIR_IDX_DEVICE_nGnRE;
-        pte.sh = SH_OUTER_SHAREABLE;
+        new_pte.attr_indx = MAIR_IDX_DEVICE_nGnRE;
+        new_pte.sh = SH_OUTER_SHAREABLE;
     } else {
-        pte.attr_indx = MAIR_IDX_NORMAL_WB;
-        pte.sh = SH_INNER_SHAREABLE;
+        new_pte.attr_indx = MAIR_IDX_NORMAL_WB;
+        new_pte.sh = SH_INNER_SHAREABLE;
     }
 
     // Access permissions (AP[2:1])
     if (flags & MapFlags::User) {
-        pte.ap = (flags & MapFlags::Write) ? AP_ALL_RW : AP_ALL_RO;
+        new_pte.ap = (flags & MapFlags::Write) ? AP_ALL_RW : AP_ALL_RO;
     } else {
-        pte.ap = (flags & MapFlags::Write) ? AP_EL1_RW_EL0_NONE : AP_EL1_RO_EL0_NONE;
+        new_pte.ap = (flags & MapFlags::Write) ? AP_EL1_RW_EL0_NONE : AP_EL1_RO_EL0_NONE;
     }
 
     // Execution permissions (UXN / PXN)
     if (flags & MapFlags::Execute) {
-        pte.uxn = (flags & MapFlags::User) ? 0 : 1;
-        pte.pxn = (flags & MapFlags::User) ? 1 : 0;
+        new_pte.uxn = (flags & MapFlags::User) ? 0 : 1;
+        new_pte.pxn = (flags & MapFlags::User) ? 1 : 0;
     } else {
-        pte.uxn = 1;
-        pte.pxn = 1;
+        new_pte.uxn = 1;
+        new_pte.pxn = 1;
     }
+
+    // 覆盖已有映射时遵循 Break-Before-Make，先断后建并冲刷 TLB
+    if (was_valid) {
+        pte.clear();
+        invalidate_tlb_va(vaddr);
+    }
+    pte.set_raw(new_pte.raw());
+#if defined(__aarch64__) || defined(ARCH_AARCH64)
+    __asm__ volatile("dsb ishst\n\tisb" : : : "memory");
+#endif
 
     return true;
 }
@@ -193,7 +229,8 @@ bool AArch64MmuManager::unmap(uintptr_t vaddr) {
     l3_table[l3_idx].clear();
     invalidate_tlb_va(vaddr);
 
-    // If the L3 table is now empty, free it and clear the parent L2 entry.
+    // 必须先清除父表项并冲刷 TLB/walk-cache，再释放下级页表页：
+    // 若先 free_page 再 clear 父表项，free_page 写入空闲链表头会立刻破坏仍在被父表指向的页表页。
     bool l3_empty = true;
     for (int i = 0; i < 512; ++i) {
         if (l3_table[i].valid) {
@@ -202,10 +239,11 @@ bool AArch64MmuManager::unmap(uintptr_t vaddr) {
         }
     }
     if (l3_empty) {
-        PageAllocator::instance().free_page(l3_table);
         l2_table[l2_idx].clear();
+        invalidate_tlb_va(vaddr);
+        PageAllocator::instance().free_page(l3_table);
 
-        // If the L2 table is now empty, free it and clear the parent L1 entry.
+        // If the L2 table is now empty, clear parent L1 entry, flush TLB, then free.
         bool l2_empty = true;
         for (int i = 0; i < 512; ++i) {
             if (l2_table[i].valid) {
@@ -214,10 +252,11 @@ bool AArch64MmuManager::unmap(uintptr_t vaddr) {
             }
         }
         if (l2_empty) {
-            PageAllocator::instance().free_page(l2_table);
             l1_table[l1_idx].clear();
+            invalidate_tlb_va(vaddr);
+            PageAllocator::instance().free_page(l2_table);
 
-            // If the L1 table is now empty, free it and clear the parent L0 entry.
+            // If the L1 table is now empty, clear parent L0 entry, flush TLB, then free.
             bool l1_empty = true;
             for (int i = 0; i < 512; ++i) {
                 if (l1_table[i].valid) {
@@ -226,8 +265,9 @@ bool AArch64MmuManager::unmap(uintptr_t vaddr) {
                 }
             }
             if (l1_empty) {
-                PageAllocator::instance().free_page(l1_table);
                 l0_table_[l0_idx].clear();
+                invalidate_tlb_va(vaddr);
+                PageAllocator::instance().free_page(l1_table);
             }
         }
     }
@@ -318,32 +358,40 @@ bool AArch64MmuManager::protect(uintptr_t vaddr, MapFlags flags) {
         return false;
 
     PageTableEntry& pte = l3_table[l3_idx];
+    PageTableEntry new_pte;
+    new_pte.set_raw(pte.raw());
 
     // Update attributes
     if (flags & MapFlags::Device) {
-        pte.attr_indx = MAIR_IDX_DEVICE_nGnRE;
-        pte.sh = SH_OUTER_SHAREABLE;
+        new_pte.attr_indx = MAIR_IDX_DEVICE_nGnRE;
+        new_pte.sh = SH_OUTER_SHAREABLE;
     } else {
-        pte.attr_indx = MAIR_IDX_NORMAL_WB;
-        pte.sh = SH_INNER_SHAREABLE;
+        new_pte.attr_indx = MAIR_IDX_NORMAL_WB;
+        new_pte.sh = SH_INNER_SHAREABLE;
     }
 
     // Update access permissions
     if (flags & MapFlags::User) {
-        pte.ap = (flags & MapFlags::Write) ? AP_ALL_RW : AP_ALL_RO;
+        new_pte.ap = (flags & MapFlags::Write) ? AP_ALL_RW : AP_ALL_RO;
     } else {
-        pte.ap = (flags & MapFlags::Write) ? AP_EL1_RW_EL0_NONE : AP_EL1_RO_EL0_NONE;
+        new_pte.ap = (flags & MapFlags::Write) ? AP_EL1_RW_EL0_NONE : AP_EL1_RO_EL0_NONE;
     }
 
     // Update execution permissions
     if (flags & MapFlags::Execute) {
-        pte.uxn = (flags & MapFlags::User) ? 0 : 1;
-        pte.pxn = (flags & MapFlags::User) ? 1 : 0;
+        new_pte.uxn = (flags & MapFlags::User) ? 0 : 1;
+        new_pte.pxn = (flags & MapFlags::User) ? 1 : 0;
     } else {
-        pte.uxn = 1;
-        pte.pxn = 1;
+        new_pte.uxn = 1;
+        new_pte.pxn = 1;
     }
 
+    // Break-Before-Make：当内存属性（Normal <-> Device）变更时必须先清 valid + 冲刷 TLB
+    if (new_pte.attr_indx != pte.attr_indx) {
+        pte.clear();
+        invalidate_tlb_va(vaddr);
+    }
+    pte.set_raw(new_pte.raw());
     invalidate_tlb_va(vaddr);
     return true;
 }
@@ -485,8 +533,10 @@ void AArch64MmuManager::invalidate_tlb_all() {
 void AArch64MmuManager::invalidate_tlb_va(uintptr_t vaddr) {
 #if defined(__aarch64__) || defined(ARCH_AARCH64)
     uint64_t page = vaddr >> 12;
-    __asm__ volatile("tlbi vaae1is, %0\n\t"
-                     "dsb sy\n\t"
+    // ARMv8-A 要求先 dsb ishst 保证页表写操作对所有观察者可见，再执行 tlbi
+    __asm__ volatile("dsb ishst\n\t"
+                     "tlbi vaae1is, %0\n\t"
+                     "dsb ish\n\t"
                      "isb\n\t"
                      :
                      : "r"(page)

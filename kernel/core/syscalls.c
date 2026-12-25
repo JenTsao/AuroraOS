@@ -48,10 +48,16 @@ off_t _lseek(int fd, off_t offset, int whence) {
 }
 
 int _read(int fd, char* buf, int len) {
+    if (len < 0) {
+        return -1;
+    }
     return (int)read(fd, buf, (size_t)len);
 }
 
 int _write(int fd, const char* buf, int len) {
+    if (len < 0) {
+        return -1;
+    }
     return (int)write(fd, buf, (size_t)len);
 }
 
@@ -64,14 +70,26 @@ void* _sbrk(int incr) {
         _heap_ptr = (char*)&_heap_start;
     }
     char* prev = _heap_ptr;
-    // 用整数地址比较，避免比较指向不同对象的指针（C 标准未定义行为，
-    // cppcheck 会报 comparePointers）。
-    char* new_ptr = _heap_ptr + incr;
-    if ((uintptr_t)new_ptr > (uintptr_t)&_heap_end) {
-        errno = ENOMEM;
-        return (void*)-1;
+    const uintptr_t cur = (uintptr_t)_heap_ptr;
+    const uintptr_t start = (uintptr_t)&_heap_start;
+    const uintptr_t end = (uintptr_t)&_heap_end;
+
+    // 防止负增量下溢越过 _heap_start，或大增量导致 32 位地址回绕越过 _heap_end。
+    if (incr >= 0) {
+        const uintptr_t delta = (uintptr_t)incr;
+        if (cur > end || delta > (end - cur)) {
+            errno = ENOMEM;
+            return (void*)-1;
+        }
+        _heap_ptr = (char*)(cur + delta);
+    } else {
+        const uintptr_t dec = (uintptr_t)(-(int64_t)incr);
+        if (cur < start || dec > (cur - start)) {
+            errno = ENOMEM;
+            return (void*)-1;
+        }
+        _heap_ptr = (char*)(cur - dec);
     }
-    _heap_ptr += incr;
     return prev;
 }
 

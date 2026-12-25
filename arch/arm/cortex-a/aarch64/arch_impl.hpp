@@ -19,7 +19,7 @@ inline void enable_interrupts() {
 }
 
 inline uint32_t irq_save() {
-    uint32_t flags = 0;
+    uint64_t flags = 0;
 #if defined(__aarch64__) || defined(ARCH_AARCH64)
     __asm__ volatile("mrs %0, daif \n\t"
                      "msr daifset, #2 \n\t"
@@ -27,12 +27,13 @@ inline uint32_t irq_save() {
                      :
                      : "memory");
 #endif
-    return flags;
+    return static_cast<uint32_t>(flags);
 }
 
 inline void irq_restore(uint32_t flags) {
 #if defined(__aarch64__) || defined(ARCH_AARCH64)
-    __asm__ volatile("msr daif, %0 \n\t" : : "r"(flags) : "memory");
+    uint64_t flags64 = static_cast<uint64_t>(flags);
+    __asm__ volatile("msr daif, %0 \n\t" : : "r"(flags64) : "memory");
 #else
     (void)flags;
 #endif
@@ -94,11 +95,18 @@ inline void enable_systick() {
 #endif
 }
 
+inline uint64_t aarch64_sleep_start_cnt = 0;
+
 inline void start_wakeup_timer(uint32_t ticks) {
 #if defined(__aarch64__) || defined(ARCH_AARCH64)
     uint64_t cntfrq = 62500000;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(cntfrq));
-    uint64_t count = (cntfrq / 1000) * ticks;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(aarch64_sleep_start_cnt));
+    uint64_t count = (cntfrq / 1000) * (ticks ? ticks : 1u);
+    // CNTP_TVAL_EL0 为有符号 32 位寄存器，夹取到 INT32_MAX 防负值立即误触发
+    if (count > 0x7FFFFFFFULL) {
+        count = 0x7FFFFFFFULL;
+    }
     __asm__ volatile("msr cntp_tval_el0, %0" : : "r"(count) : "memory");
     enable_systick();
 #else
@@ -107,7 +115,19 @@ inline void start_wakeup_timer(uint32_t ticks) {
 }
 
 inline uint32_t stop_wakeup_timer() {
+#if defined(__aarch64__) || defined(ARCH_AARCH64)
+    uint64_t cntfrq = 62500000;
+    uint64_t now_cnt = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(cntfrq));
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now_cnt));
+    uint64_t ticks_per_ms = cntfrq / 1000;
+    uint32_t elapsed_ms = ticks_per_ms ? static_cast<uint32_t>((now_cnt - aarch64_sleep_start_cnt) / ticks_per_ms) : 0u;
+    // 恢复正常 1ms 系统节拍
+    __asm__ volatile("msr cntp_tval_el0, %0" : : "r"(ticks_per_ms) : "memory");
+    return elapsed_ms;
+#else
     return 0;
+#endif
 }
 
 inline void trigger_context_switch() {
@@ -183,7 +203,8 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
                      "add sp, sp, #272 \n\t"
                      "eret \n\t"
                      :
-                     : "r"(stack_ptr));
+                     : "r"(stack_ptr)
+                     : "memory");
 #else
     (void)stack_ptr;
 #endif

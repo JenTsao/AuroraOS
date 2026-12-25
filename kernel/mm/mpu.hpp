@@ -119,16 +119,22 @@ public:
     // ─────────────────────────────────────────────────────────────────────
     static constexpr uint8_t calculate_stack_srd_mask(uint32_t requested_stack_bytes, uint8_t region_size_pow2,
                                                       bool enable_guard_subregion = true) noexcept {
-        if (region_size_pow2 < 8u) {
-            return 0; // 小于 256 字节不支持 SRD
+        if (region_size_pow2 < 8u || region_size_pow2 > 31u) {
+            return 0; // 小于 256 字节不支持 SRD；>=32 会导致左移未定义行为
         }
         const uint32_t region_size = 1u << region_size_pow2;
         const uint32_t subregion_size = region_size >> 3; // 1/8 区域大小
-
-        uint32_t subregions_needed = (requested_stack_bytes + subregion_size - 1) / subregion_size;
-        if (subregions_needed == 0) subregions_needed = 1;
         const uint32_t max_usable = enable_guard_subregion ? 7u : 8u;
-        if (subregions_needed > max_usable) subregions_needed = max_usable;
+
+        // 先夹取上限，防止 requested_stack_bytes + subregion_size - 1 发生 32 位加法回绕
+        uint32_t subregions_needed = max_usable;
+        if (requested_stack_bytes < region_size) {
+            subregions_needed = (requested_stack_bytes + subregion_size - 1u) / subregion_size;
+            if (subregions_needed == 0)
+                subregions_needed = 1;
+            if (subregions_needed > max_usable)
+                subregions_needed = max_usable;
+        }
 
         uint8_t mask = 0;
         const uint32_t disabled_count = 8u - subregions_needed;

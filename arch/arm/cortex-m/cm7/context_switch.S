@@ -69,10 +69,10 @@ restore_context:
 
     msr psp, r0
 
-    /* ============ 3. 切换度量采样后点火 ============ */
-    push {lr}
+    /* ============ 3. 切换度量采样后点火（push 2 词保持 MSP 8 字节对齐）============ */
+    push {r0, lr}
     bl pendsv_metrics_hook
-    pop {lr}
+    pop {r0, lr}
 
     cpsie i
     bx lr                       /* 硬件自动弹出 R0-R3/PC, 切入线程模式 */

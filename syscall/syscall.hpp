@@ -90,7 +90,7 @@ inline void sys_yield() {
                      : "i"(SYS_YIELD)
                      : "x8", "memory");
 #else
-    __asm__ volatile("svc %0" : : "i"(SYS_YIELD));
+    __asm__ volatile("svc %0" : : "i"(SYS_YIELD) : "memory");
 #endif
 }
 

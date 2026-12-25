@@ -3,23 +3,26 @@
 
 namespace auroraos::kernel {
 
-static inline uint32_t ms_to_ticks(uint32_t ms) {
-    if (ms == 0) return 0;
-    // 饱和处理：用户可传入任意 32 位毫秒值，必须防止 ms * TICK_RATE_HZ 回绕
-    constexpr uint32_t kMaxMs = (UINT32_MAX - 999u) / Scheduler::TICK_RATE_HZ;
-    if (ms > kMaxMs) {
-        return UINT32_MAX;
+static inline bool tick_reached(uint32_t now, uint32_t target) noexcept {
+    return static_cast<int32_t>(now - target) >= 0;
+}
+
+static inline uint32_t ms_to_ticks(uint32_t ms, bool is_relative = true) {
+    if (ms == 0)
+        return 0;
+    // 64 位中间运算：避免 1000Hz 下 71.6 分钟即提前溢出饱和；
+    // 相对延时夹取到 INT32_MAX (约 24.8 天 @1kHz)，保证 32 位模差比较永不回绕误触发。
+    uint64_t ticks64 = (static_cast<uint64_t>(ms) * Scheduler::TICK_RATE_HZ + 999ULL) / 1000ULL;
+    const uint64_t max_ticks = is_relative ? 0x7FFFFFFFULL : 0xFFFFFFFFULL;
+    if (ticks64 > max_ticks) {
+        ticks64 = max_ticks;
     }
-    uint32_t ticks = (ms * Scheduler::TICK_RATE_HZ + 999) / 1000;
-    return (ticks == 0) ? 1 : ticks;
+    return (ticks64 == 0) ? 1u : static_cast<uint32_t>(ticks64);
 }
 
 static inline uint32_t ticks_to_ms(uint32_t ticks) {
-    // 饱和处理：防止 ticks * 1000 回绕（ms_to_ticks 饱和后 rem_ticks 可能很大）
-    if (ticks > UINT32_MAX / 1000u) {
-        return UINT32_MAX;
-    }
-    return (ticks * 1000) / Scheduler::TICK_RATE_HZ;
+    uint64_t ms64 = (static_cast<uint64_t>(ticks) * 1000ULL) / Scheduler::TICK_RATE_HZ;
+    return (ms64 > UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(ms64);
 }
 
 static ProcessTimerManager s_mgr_instance;
@@ -28,20 +31,24 @@ ProcessTimerManager& ProcessTimerManager::instance() {
     return s_mgr_instance;
 }
 
-// 撤销所有指向该定时器的权能（含派生与跨任务授予的副本）。
+// 撤销全系统中所有指向该定时器的权能（含属主已先删除自身槽位但仍存在跨任务授予副本的情况）。
 // 必须在清除 owner_task_id / allocated 之前调用，否则槽位复用后
 // 旧权能持有者将能操作新属主的定时器（权能混淆）。
-static void revoke_timer_caps(TaskControlBlock* owner, ProcessTimer* timer) {
-    if (!owner || !timer) {
+static void revoke_timer_caps(ProcessTimer* timer) {
+    if (!timer) {
         return;
     }
-    for (uint32_t s = 0; s < static_cast<uint32_t>(MAX_CSPACE_SLOTS); ++s) {
-        Capability* c = CSpace::cap_lookup(owner, s);
-        if (c && c->type == CapType::Timer && c->object == timer) {
-            // cap_revoke 使所有任务中指向同一对象的权能失效；
-            // cap_delete 移除源槽位本身。
-            CSpace::cap_revoke(owner, s);
-            CSpace::cap_delete(owner, s);
+    const int total_tasks = Scheduler::instance().get_task_count();
+    for (int i = 0; i < total_tasks; ++i) {
+        TaskControlBlock* t = Scheduler::instance().get_task(i);
+        if (!t) {
+            continue;
+        }
+        for (uint32_t s = 0; s < static_cast<uint32_t>(MAX_CSPACE_SLOTS); ++s) {
+            Capability* c = CSpace::cap_lookup(t, s);
+            if (c && c->type == CapType::Timer && c->object == timer) {
+                CSpace::cap_delete(t, s);
+            }
         }
     }
 }
@@ -77,9 +84,9 @@ int ProcessTimerManager::create_timer(TaskControlBlock* owner, const ProcessTime
 
             uint32_t cur_tick = TimerManager::instance().get_current_tick();
             if (desc->flags & TimerFlags::Absolute) {
-                timers_[i].expire_tick = ms_to_ticks(desc->initial_delay_ms);
+                timers_[i].expire_tick = ms_to_ticks(desc->initial_delay_ms, false);
             } else {
-                timers_[i].expire_tick = cur_tick + ms_to_ticks(desc->initial_delay_ms);
+                timers_[i].expire_tick = cur_tick + ms_to_ticks(desc->initial_delay_ms, true);
             }
 
             // 若初始延时 > 0 或指定了绝对时间，则自动激活
@@ -112,9 +119,9 @@ int ProcessTimerManager::start_timer(TaskControlBlock* owner, uint32_t timer_id,
 
         uint32_t cur_tick = TimerManager::instance().get_current_tick();
         if (desc->flags & TimerFlags::Absolute) {
-            timers_[timer_id].expire_tick = ms_to_ticks(desc->initial_delay_ms);
+            timers_[timer_id].expire_tick = ms_to_ticks(desc->initial_delay_ms, false);
         } else {
-            timers_[timer_id].expire_tick = cur_tick + ms_to_ticks(desc->initial_delay_ms);
+            timers_[timer_id].expire_tick = cur_tick + ms_to_ticks(desc->initial_delay_ms, true);
         }
     }
 
@@ -147,7 +154,7 @@ int ProcessTimerManager::delete_timer(TaskControlBlock* owner, uint32_t timer_id
     }
 
     // 先撤销全部指向该定时器的权能，再释放槽位，防止陈旧权能复用
-    revoke_timer_caps(owner, &timers_[timer_id]);
+    revoke_timer_caps(&timers_[timer_id]);
 
     timers_[timer_id].allocated = false;
     timers_[timer_id].active = false;
@@ -175,9 +182,8 @@ int ProcessTimerManager::get_time(TaskControlBlock* owner, uint32_t timer_id, ui
     }
 
     uint32_t cur_tick = TimerManager::instance().get_current_tick();
-    uint32_t rem_ticks = (timers_[timer_id].expire_tick > cur_tick)
-                             ? (timers_[timer_id].expire_tick - cur_tick)
-                             : 0;
+    uint32_t rem_ticks =
+        tick_reached(cur_tick, timers_[timer_id].expire_tick) ? 0u : (timers_[timer_id].expire_tick - cur_tick);
     *out_remaining_ms = ticks_to_ms(rem_ticks);
     return 0;
 }
@@ -187,18 +193,23 @@ int ProcessTimerManager::create_timer_cap(TaskControlBlock* owner, const Process
         return -1;
     }
 
-    int timer_id = create_timer(owner, desc);
-    if (timer_id < 0) {
-        return timer_id;
-    }
+    // 定时器创建与 CSpace 槽位铸造置于同一 IrqGuard 临界区，防止创建后、
+    // 槽位插入失败前被 SysTick 抢占触发幽灵信号/事件。
+    IrqGuard guard;
 
     int slot = dst_slot;
     if (slot < 0) {
         slot = CSpace::cap_alloc_slot(owner);
         if (slot < 0) {
-            delete_timer(owner, static_cast<uint32_t>(timer_id));
             return -2; // CSpace full
         }
+    } else if (!CSpace::is_valid_slot(static_cast<uint32_t>(slot))) {
+        return -3;
+    }
+
+    int timer_id = create_timer(owner, desc);
+    if (timer_id < 0) {
+        return timer_id;
     }
 
     Capability cap;
@@ -247,13 +258,8 @@ void ProcessTimerManager::delete_timer_by_ptr(ProcessTimer* timer) {
     }
 
     IrqGuard guard;
-    // 通过属主 task_id 定位 TCB 并撤销全部相关权能
-    if (timer->owner_task_id != 0) {
-        TaskControlBlock* owner = Scheduler::instance().get_task_by_id(timer->owner_task_id);
-        if (owner) {
-            revoke_timer_caps(owner, timer);
-        }
-    }
+    // 撤销全系统中所有指向该定时器的权能（包含 Task 0 持有的定时器）
+    revoke_timer_caps(timer);
     timer->allocated = false;
     timer->active = false;
     timer->owner_task_id = 0;
@@ -266,10 +272,9 @@ void ProcessTimerManager::delete_timer_by_ptr(ProcessTimer* timer) {
 void ProcessTimerManager::cleanup_task_timers(uint32_t task_id) {
     IrqGuard guard;
     // 任务终止回收：先撤销权能再释放定时器槽位
-    TaskControlBlock* owner = Scheduler::instance().get_task_by_id(task_id);
     for (size_t i = 0; i < MAX_TIMERS; i++) {
         if (timers_[i].allocated && timers_[i].owner_task_id == task_id) {
-            revoke_timer_caps(owner, &timers_[i]);
+            revoke_timer_caps(&timers_[i]);
             timers_[i].allocated = false;
             timers_[i].active = false;
             timers_[i].owner_task_id = 0;
@@ -282,6 +287,7 @@ void ProcessTimerManager::cleanup_task_timers(uint32_t task_id) {
 }
 
 void ProcessTimerManager::on_tick() {
+    IrqGuard guard;
     uint32_t cur_tick = TimerManager::instance().get_current_tick();
 
     for (size_t i = 0; i < MAX_TIMERS; i++) {
@@ -289,7 +295,7 @@ void ProcessTimerManager::on_tick() {
             continue;
         }
 
-        if (cur_tick >= timers_[i].expire_tick) {
+        if (tick_reached(cur_tick, timers_[i].expire_tick)) {
             uint32_t owner_id = timers_[i].owner_task_id;
             uint32_t flags = timers_[i].flags;
             uint32_t param = timers_[i].notify_param;
@@ -300,28 +306,30 @@ void ProcessTimerManager::on_tick() {
                 Scheduler::instance().send_signal(owner_id, signo);
             } else if (flags & TimerFlags::NotifyIpc) {
                 TaskControlBlock* target = Scheduler::instance().get_task_by_id(owner_id);
-                if (target) {
+                if (target && target->scheduler.state != TaskState::Terminated &&
+                    target->scheduler.state != TaskState::Unallocated) {
                     target->ipc.notify_pending = true;
                     target->ipc.notify_value |= (1U << (param & 31));
                     if (target->scheduler.state == TaskState::Suspended ||
                         target->scheduler.state == TaskState::Sleeping ||
                         (target->scheduler.state == TaskState::Blocked_On_Notify &&
                          target->ipc.waiting_endpoint == nullptr)) {
-                        // 仅唤醒阻塞在任务通知上的目标；阻塞在 Endpoint IPC
-                        // 上的任务必须经 cancel_waiter 状态机迁移，直接唤醒
-                        // 会产生幽灵队列条目。
+                        // 仅唤醒阻塞在任务通知上的目标；清零 sleep_ticks 防止污染 Tickless 预测
+                        target->scheduler.sleep_ticks = 0;
                         Scheduler::instance().set_task_state(target->scheduler.id, TaskState::Ready);
                     }
                 }
             } else if (flags & TimerFlags::NotifyEvent) {
                 TaskControlBlock* target = Scheduler::instance().get_task_by_id(owner_id);
-                if (target) {
+                if (target && target->scheduler.state != TaskState::Terminated &&
+                    target->scheduler.state != TaskState::Unallocated) {
                     target->ipc.notify_pending = true;
                     target->ipc.notify_value |= (param ? param : (1U << i));
                     if (target->scheduler.state == TaskState::Suspended ||
                         target->scheduler.state == TaskState::Sleeping ||
                         (target->scheduler.state == TaskState::Blocked_On_Notify &&
                          target->ipc.waiting_endpoint == nullptr)) {
+                        target->scheduler.sleep_ticks = 0;
                         Scheduler::instance().set_task_state(target->scheduler.id, TaskState::Ready);
                     }
                 }
@@ -330,11 +338,11 @@ void ProcessTimerManager::on_tick() {
                 Scheduler::instance().send_signal(owner_id, 14);
             }
 
-            // 2. 周期重装或单次停止
+            // 2. 周期重装或单次停止（使用模差比较兼容 32 位 tick 回绕）
             if ((flags & TimerFlags::Periodic) && timers_[i].period_ticks > 0) {
                 timers_[i].expire_tick += timers_[i].period_ticks;
                 // 防止由于系统长时间延迟导致过期时间严重滞后
-                if (cur_tick >= timers_[i].expire_tick) {
+                if (tick_reached(cur_tick, timers_[i].expire_tick)) {
                     timers_[i].expire_tick = cur_tick + timers_[i].period_ticks;
                 }
             } else {
@@ -345,14 +353,14 @@ void ProcessTimerManager::on_tick() {
 }
 
 uint32_t ProcessTimerManager::get_next_expire_ticks() const {
+    IrqGuard guard;
     uint32_t min_ticks = 0xFFFFFFFF;
     uint32_t cur_tick = TimerManager::instance().get_current_tick();
 
     for (size_t i = 0; i < MAX_TIMERS; i++) {
         if (timers_[i].allocated && timers_[i].active) {
-            uint32_t remaining = (timers_[i].expire_tick > cur_tick)
-                                     ? (timers_[i].expire_tick - cur_tick)
-                                     : 0;
+            uint32_t remaining =
+                tick_reached(cur_tick, timers_[i].expire_tick) ? 0u : (timers_[i].expire_tick - cur_tick);
             if (remaining < min_ticks) {
                 min_ticks = remaining;
             }

@@ -189,7 +189,9 @@ inline void trigger_context_switch() {
 //          r7, r6, r5, r4  (PendSV 手动弹出)
 // =====================================================================
 inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_space, uint32_t stack_size) {
-    uint32_t* top = stack_space + (stack_size / sizeof(uint32_t));
+    // AAPCS 8 字节栈顶对齐
+    uintptr_t top_addr = (reinterpret_cast<uintptr_t>(stack_space) + stack_size) & ~static_cast<uintptr_t>(7u);
+    uint32_t* top = reinterpret_cast<uint32_t*>(top_addr);
 
     // 硬件自动弹出的 8 个 word
     top--;
@@ -210,7 +212,15 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
     top--;
     *top = 0x00000000; // R0
 
-    // PendSV 手动保存的 4 个低寄存器
+    // PendSV 手动保存的 8 个 callee-saved 寄存器：高地址 r11..r8，低地址 r7..r4
+    top--;
+    *top = 0x11111111; // R11
+    top--;
+    *top = 0x10101010; // R10
+    top--;
+    *top = 0x09090909; // R9
+    top--;
+    *top = 0x08080808; // R8
     top--;
     *top = 0x07070707; // R7
     top--;
@@ -226,10 +236,10 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
 // =====================================================================
 // 引导第一个任务
 //
-// M0+ 限制：
-//   - 不能用 bfi 操作 CONTROL，改用 bics/orrs 手动位操作
-//   - 不能用 isb（M0+ 无此指令），用 nop 替代
-//   - 只能弹出 r4-r7（低寄存器）
+// M0+ 限制与修正：
+//   - 必须设置 CONTROL.SPSEL (bit1 = 2) 切换到 PSP，否则任务跑在 MSP 上
+//   - 必须在 msr control 降权之前执行 cpsie i（非特权态下 cpsie i 为静默 NOP）
+//   - 恢复全部 callee-saved 寄存器 r4-r11，保持 .syntax unified 不外泄
 // =====================================================================
 [[noreturn]] __attribute__((naked)) inline void start_first_task(uint32_t* stack_ptr, void (*entry_point)(),
                                                                  uint32_t privilege = 0) {
@@ -237,16 +247,29 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
     (void)entry_point;
     (void)privilege;
     __asm__ volatile(".syntax unified     \n\t"
-                     "ldmia  r0!, {r4-r7}  \n\t" // 弹出 R4-R7 (r0 = stack_ptr from arg0)
-                     "msr    psp, r0       \n\t" // 将更新后的指针写入 PSP
-                     "movs   r0, r2        \n\t" // r0 = privilege (arg2)
-                     "movs   r3, #1        \n\t"
-                     "ands   r0, r3        \n\t" // r0 = privilege & 1
-                     "msr    control, r0   \n\t" // 设置 CONTROL.nPRIV
-                     ".syntax divided      \n\t"
-                     "nop                  \n\t" // 等效 ISB
-                     "cpsie  i             \n\t" // 全局开中断
-                     "bx     r1            \n\t" // 跳入任务入口 (r1 = entry_point)
+                     "ldr    r4, [r0, #16]\n\t"
+                     "ldr    r5, [r0, #20]\n\t"
+                     "ldr    r6, [r0, #24]\n\t"
+                     "ldr    r7, [r0, #28]\n\t"
+                     "mov    r8, r4       \n\t"
+                     "mov    r9, r5       \n\t"
+                     "mov    r10, r6      \n\t"
+                     "mov    r11, r7      \n\t"
+                     "ldr    r4, [r0, #0] \n\t"
+                     "ldr    r5, [r0, #4] \n\t"
+                     "ldr    r6, [r0, #8] \n\t"
+                     "ldr    r7, [r0, #12]\n\t"
+                     "adds   r0, r0, #32  \n\t"
+                     "msr    psp, r0      \n\t" // 将更新后的指针写入 PSP
+                     "movs   r0, r2       \n\t" // r0 = privilege (arg2)
+                     "movs   r3, #1       \n\t"
+                     "ands   r0, r3       \n\t" // r0 = privilege & 1
+                     "movs   r3, #2       \n\t"
+                     "orrs   r0, r3       \n\t" // CONTROL = SPSEL(2) | nPRIV
+                     "cpsie  i            \n\t" // 先在特权态开中断，再写 CONTROL 降权
+                     "msr    control, r0  \n\t"
+                     "nop                 \n\t" // 等效 ISB
+                     "bx     r1           \n\t" // 跳入任务入口 (r1 = entry_point)
     );
     __builtin_unreachable();
 }
@@ -275,8 +298,9 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
     volatile uint32_t* rasr = reinterpret_cast<volatile uint32_t*>(MPU_RASR);
 
     *rnr = idx;
-    // PMSAv6-SC: RBAR VALID bit (bit4) = 1 表示 REGION 字段有效
-    *rbar = (r.base & ~0x1Fu) | (1u << 4);
+    // PMSAv6-SC: RBAR VALID bit (bit4) = 1 时必须同时把 REGION[3:0] 设为 idx，
+    // 否则硬件会忽略 RNR 并将区域 0 覆写。
+    *rbar = (r.base & ~0x1Fu) | (1u << 4) | (static_cast<uint32_t>(idx) & 0xFu);
 
     uint32_t rasr_val = (1u << 0);                                        // ENABLE
     rasr_val |= ((static_cast<uint32_t>(r.size_pow2 - 1u) & 0x1Fu) << 1); // SIZE

@@ -50,7 +50,7 @@ public:
     }
 
     void init(uint32_t initial_fps, uint32_t frame_task_id) {
-        set_fps(initial_fps);
+        IrqGuard guard;
         frame_task_id_ = frame_task_id;
         current_frame_tick_ = 0;
         last_vsync_tick_ = 0;
@@ -58,6 +58,7 @@ public:
         system_ticks_ = 0;
         has_dynamic_vsync_ = false;
         in_active_frame_window_ = (initial_fps > 0);
+        set_fps(initial_fps);
     }
 
     // ========================================================
@@ -105,11 +106,13 @@ public:
     // 用于 Tickless WFI 计算：expected_idle_ticks = min(task, timer, ble, next_vsync)
     // ========================================================
     uint32_t get_ticks_to_next_vsync() const {
+        IrqGuard guard;
         if (target_fps_ == 0)
             return 0xFFFFFFFF; // 息屏睡眠期，无 VSync 唤醒事件
 
         if (has_dynamic_vsync_ && measured_vsync_period_ticks_ > 0 && measured_vsync_period_ticks_ != 0xFFFFFFFF) {
-            uint32_t elapsed = (system_ticks_ >= last_vsync_tick_) ? (system_ticks_ - last_vsync_tick_) : 0;
+            // 无符号模减兼容 32 位 system_ticks_ 回绕
+            uint32_t elapsed = system_ticks_ - last_vsync_tick_;
             if (elapsed < measured_vsync_period_ticks_) {
                 return measured_vsync_period_ticks_ - elapsed;
             }
@@ -131,18 +134,19 @@ public:
     // 由显示驱动或 TE 外部中断触发，记录真实硬件 VSync 时间戳并自适应平滑周期
     // ========================================================
     void on_hardware_vsync(uint32_t now_ticks = 0) {
-        if (target_fps_ == 0)
-            return;
-
+        uint32_t task_to_notify = INVALID_TASK_ID;
         {
             IrqGuard guard;
+            if (target_fps_ == 0)
+                return;
+
             if (now_ticks == 0) {
                 now_ticks = system_ticks_;
-            } else if (now_ticks > system_ticks_) {
+            } else if (static_cast<int32_t>(now_ticks - system_ticks_) > 0) {
                 system_ticks_ = now_ticks;
             }
 
-            if (last_vsync_tick_ > 0 && now_ticks > last_vsync_tick_) {
+            if (has_dynamic_vsync_) {
                 uint32_t delta = now_ticks - last_vsync_tick_;
                 // 过滤异常毛刺 (有效范围 5ms ~ 2000ms)
                 if (delta >= 5 && delta <= 2000) {
@@ -161,12 +165,13 @@ public:
             has_dynamic_vsync_ = true;
             current_frame_tick_ = 0;
             in_active_frame_window_ = true;
+            task_to_notify = frame_task_id_;
         }
 
         // 唤醒帧关键任务准时开始新一帧工作
         // （本回调由显示驱动/TE 外部中断触发：yield=false，不从中断上下文
         // 直接执行完整调度；置 Ready 后由 PendSV/SysTick 统一抢占）
-        TaskNotify::give(frame_task_id_, 1, false);
+        TaskNotify::give(task_to_notify, 1, false);
     }
 
     // 兼容别名
@@ -176,24 +181,32 @@ public:
 
     // 接入硬件 SysTick 心跳
     void on_tick(uint32_t delta_ticks) {
-        system_ticks_ += delta_ticks;
+        uint32_t task_to_notify = INVALID_TASK_ID;
+        {
+            IrqGuard guard;
+            system_ticks_ += delta_ticks;
 
-        if (target_fps_ == 0)
-            return; // 息屏睡眠期，冻结帧时间轴
+            if (target_fps_ == 0)
+                return; // 息屏睡眠期，冻结帧时间轴
 
-        // 如果没有硬件 VSync 脉冲持续驱动，通过系统定时器回退推进
-        current_frame_tick_ += delta_ticks;
-        uint32_t period = (has_dynamic_vsync_ && measured_vsync_period_ticks_ > 0 && measured_vsync_period_ticks_ != 0xFFFFFFFF)
-                              ? measured_vsync_period_ticks_
-                              : frame_period_ticks_;
+            // 如果没有硬件 VSync 脉冲持续驱动，通过系统定时器回退推进
+            current_frame_tick_ += delta_ticks;
+            uint32_t period =
+                (has_dynamic_vsync_ && measured_vsync_period_ticks_ > 0 && measured_vsync_period_ticks_ != 0xFFFFFFFF)
+                    ? measured_vsync_period_ticks_
+                    : frame_period_ticks_;
 
-        if (current_frame_tick_ >= period) {
-            current_frame_tick_ %= period;
-            in_active_frame_window_ = true;
+            if (period > 0 && current_frame_tick_ >= period) {
+                current_frame_tick_ %= period;
+                in_active_frame_window_ = true;
+                task_to_notify = frame_task_id_;
+            }
+        }
 
+        if (task_to_notify != INVALID_TASK_ID) {
             // 唤醒帧关键任务开始新一帧工作
             // （on_tick 由 SysTick ISR 调用：yield=false，不从中断内直接调度）
-            TaskNotify::give(frame_task_id_, 1, false);
+            TaskNotify::give(task_to_notify, 1, false);
         }
     }
 
@@ -206,7 +219,21 @@ public:
     }
 
     void wait_for_next_frame() {
-        notify_frame_complete();
+        bool already_pending = false;
+        {
+            IrqGuard guard;
+            TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+            // 帧超时（overrun）场景下下一帧的 VSync 通知已到达：保留 active window，
+            // 直接消费该通知进入下一帧，避免把下一帧窗口误清为 false。
+            if (cur && cur->ipc.notify_pending) {
+                already_pending = true;
+            } else {
+                in_active_frame_window_ = false;
+            }
+        }
+        if (!already_pending) {
+            Scheduler::instance().schedule();
+        }
         TaskNotify::take(true);
     }
 
