@@ -11,14 +11,10 @@
  *   CPACR 0xE000ED88 | CSSELR 0xE000ED84 | CCSIDR 0xE000ED80
  *   FPCCR 0xE000EF34 | ICIALLU 0xE000EF50 | DCISW 0xE000EF60
  *
- * 【修正】原实现在此处读-改-写 0xE000EF9C 当作 "L1 Cache 控制寄存器"，
- * 但 Cortex-M7 的 System Control Space 里根本没有这个寄存器——CACR 是
- * Cortex-A 的东西。QEMU 会打印
- *     NVIC: Bad read offset 0xf9c / Bad write offset 0xf9c
- * 然后忽略该访问；真机上写保留地址属保留行为，架构未定义为忽略。
- * 更关键的是「cache 使能」这个概念在 M7 上不成立：CMSIS SCB_EnableICache()
- * / SCB_EnableDCache() 只做「全失效 + DSB/ISB」，不写任何使能位——M7 的
- * I/D cache 复位即开，只能通过维护寄存器与 CCR.INTC 控制。故该写操作已删除。
+ * 【修正】原实现在此处读-改-写 0xE000EF9C（Cortex-A 的 CACR，Cortex-M7 SCS
+ * 不存在该寄存器）会导致 QEMU 报 Bad read/write offset 0xf9c。正确流程依照
+ * ARMv7-M ARM §B3.2.8 / CMSIS cachel1_armv7.h：先全失效 I-Cache (ICIALLU) 与
+ * D-Cache (按 set/way 写 DCISW)，再置位 SCB->CCR.IC (bit17) 与 CCR.DC (bit16)。
  *
  * 注: QEMU TCG 不建模 cache — ICIALLU/DCISW 写入被接受但无副作用,
  *     因此本序列在 QEMU 上无害; 真机上为 ARM 官方推荐使能流程 (参照 CMSIS

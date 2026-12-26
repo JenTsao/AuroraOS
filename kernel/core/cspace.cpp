@@ -4,6 +4,44 @@
 namespace auroraos {
 namespace kernel {
 
+namespace {
+
+constexpr uint16_t kCdtNoParent = 0u;
+
+static_assert(sizeof(Capability) == (sizeof(void*) == 4u ? 12u : 16u),
+              "Capability::cdt_parent must fit in alignment padding with zero RAM overhead");
+
+inline uint16_t encode_cdt_parent(uint32_t task_id, uint32_t slot_id) noexcept {
+    return static_cast<uint16_t>(((task_id + 1u) << 4) | (slot_id & 0xFu));
+}
+
+inline uint32_t decode_cdt_task(uint16_t code) noexcept {
+    return static_cast<uint32_t>(code >> 4) - 1u;
+}
+
+inline uint32_t decode_cdt_slot(uint16_t code) noexcept {
+    return static_cast<uint32_t>(code & 0xFu);
+}
+
+// seL4 CDT 删除语义：删除中间节点时，将其直接子能力重新挂接到被删节点的父节点上，
+// 保持派生链不断裂；若被删节点是根节点，其直接子能力提升为新根。
+inline void reparent_cdt_children(uint16_t old_parent, uint16_t new_parent) noexcept {
+    const int total_tasks = Scheduler::instance().get_task_count();
+    for (int i = 0; i < total_tasks; ++i) {
+        TaskControlBlock* t = Scheduler::instance().get_task(i);
+        if (!t)
+            continue;
+        for (int j = 0; j < MAX_CSPACE_SLOTS; ++j) {
+            Capability& c = t->security.cspace[j];
+            if (c.type != CapType::Null && c.cdt_parent == old_parent) {
+                c.cdt_parent = new_parent;
+            }
+        }
+    }
+}
+
+} // namespace
+
 bool CSpace::is_valid_slot(uint32_t slot_id) {
     return slot_id < static_cast<uint32_t>(MAX_CSPACE_SLOTS);
 }
@@ -47,6 +85,7 @@ bool CSpace::cap_insert(TaskControlBlock* task, uint32_t slot_id, const Capabili
     cap_delete(task, slot_id);
 
     task->security.cspace[slot_id] = cap;
+    task->security.cspace[slot_id].cdt_parent = kCdtNoParent;
     task->security.occupied_mask |= (1u << slot_id);
     return true;
 }
@@ -77,6 +116,11 @@ bool CSpace::cap_delete(TaskControlBlock* task, uint32_t slot_id) {
     IrqGuard guard;
 
     Capability& cap = task->security.cspace[slot_id];
+    const uint16_t deleted_code = encode_cdt_parent(task->scheduler.id, slot_id);
+    const uint16_t inherited_parent = cap.cdt_parent;
+    if (cap.type != CapType::Null) {
+        reparent_cdt_children(deleted_code, inherited_parent);
+    }
     if (cap.type != CapType::Null && cap.object) {
         if (cap.type == CapType::Endpoint) {
             Endpoint* ep = static_cast<Endpoint*>(cap.object);
@@ -88,6 +132,7 @@ bool CSpace::cap_delete(TaskControlBlock* task, uint32_t slot_id) {
     }
     cap.type = CapType::Null;
     cap.rights = {0, 0, 0, 0};
+    cap.cdt_parent = kCdtNoParent;
     cap.badge = 0;
     cap.object = nullptr;
     task->security.occupied_mask &= ~(1u << slot_id);
@@ -140,6 +185,7 @@ bool CSpace::cap_derive_internal(TaskControlBlock* task, uint32_t src_slot, uint
     dst_cap.rights.read = req_r;
     dst_cap.rights.write = req_w;
     dst_cap.rights.grant = req_g;
+    dst_cap.cdt_parent = encode_cdt_parent(task->scheduler.id, src_slot);
     dst_cap.badge = badge; // derive: inherit, mint: new value
     task->security.occupied_mask |= (1u << dst_slot);
     return true;
@@ -169,52 +215,94 @@ bool CSpace::cap_revoke(TaskControlBlock* task, uint32_t slot_id) {
         return false;
 
     KernelObject* target_obj = src_cap->object;
+    const bool caller_is_root = (src_cap->cdt_parent == kCdtNoParent);
+    const uint16_t root_code = encode_cdt_parent(task->scheduler.id, slot_id);
+    const int total_tasks = Scheduler::instance().get_task_count();
 
-    // Scan all tasks and nullify capabilities pointing to the same object.
-    // Skip the source slot itself so the owner retains access.
-    int total_tasks = Scheduler::instance().get_task_count();
-    for (int i = 0; i < total_tasks; i++) {
+    // 同步全部任务的位图状态，同时收集待撤销集合（零堆分配栈上位图）
+    uint16_t revoke_mask[Scheduler::MAX_TASKS] = {};
+    for (int i = 0; i < total_tasks && i < Scheduler::MAX_TASKS; ++i) {
         TaskControlBlock* t = Scheduler::instance().get_task(i);
         if (!t)
             continue;
-
-        // 同步位图状态
         for (int j = 0; j < MAX_CSPACE_SLOTS; ++j) {
             if (t->security.cspace[j].type != CapType::Null) {
                 t->security.occupied_mask |= (1u << j);
+                // 种子集合：
+                // 1) 任何以 (task, slot_id) 为直接父节点的派生能力；
+                // 2) 若调用方自身为根能力，兼容内核直接 cap_insert 同对象的兄弟副本。
+                // 若调用方为派生/被授予的子能力，严禁反向撤销父节点或无派生关系的兄弟能力。
+                const Capability& c = t->security.cspace[j];
+                if (c.object == target_obj && !(t == task && static_cast<uint32_t>(j) == slot_id)) {
+                    if (c.cdt_parent == root_code || (caller_is_root && c.cdt_parent == kCdtNoParent)) {
+                        revoke_mask[i] |= static_cast<uint16_t>(1u << j);
+                    }
+                }
             } else {
                 t->security.occupied_mask &= ~(1u << j);
             }
         }
+    }
 
-        uint32_t mask = t->security.occupied_mask;
-        if (t == task) {
-            mask &= ~(1u << slot_id); // 保留源 slot 自己
-        }
-        if (mask == 0)
-            continue;
-
-        // 仅循环已占用的 slot（利用硬件 CTZ 指令加速扫描）
-        while (mask != 0) {
-            int j = Arch::find_lowest_bit(mask);
-            mask &= ~(1u << j);
-
-            if (t->security.cspace[j].object == target_obj) {
-                if (t->security.cspace[j].type == CapType::Endpoint && target_obj) {
-                    Endpoint* ep = static_cast<Endpoint*>(target_obj);
-                    if (t->ipc.waiting_endpoint == ep) {
-                        ep->cancel_waiter(t, IpcStatus::NoPermission);
+    // 沿 CDT 向下做有界不动点传递闭包，找出全部多级后代能力
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (int i = 0; i < total_tasks && i < Scheduler::MAX_TASKS; ++i) {
+            TaskControlBlock* t = Scheduler::instance().get_task(i);
+            if (!t)
+                continue;
+            uint32_t mask = t->security.occupied_mask & static_cast<uint32_t>(~revoke_mask[i]);
+            if (t == task) {
+                mask &= ~(1u << slot_id);
+            }
+            while (mask != 0) {
+                int j = Arch::find_lowest_bit(mask);
+                mask &= ~(1u << j);
+                const Capability& c = t->security.cspace[j];
+                if (c.object == target_obj && c.cdt_parent != kCdtNoParent) {
+                    const uint32_t pt = decode_cdt_task(c.cdt_parent);
+                    const uint32_t ps = decode_cdt_slot(c.cdt_parent);
+                    if (pt < static_cast<uint32_t>(total_tasks) && pt < static_cast<uint32_t>(Scheduler::MAX_TASKS) &&
+                        ps < static_cast<uint32_t>(MAX_CSPACE_SLOTS) &&
+                        (revoke_mask[pt] & static_cast<uint16_t>(1u << ps)) != 0u) {
+                        revoke_mask[i] |= static_cast<uint16_t>(1u << j);
+                        changed = true;
                     }
                 }
-                if (t->security.cspace[j].object) {
-                    t->security.cspace[j].object->release();
-                }
-                t->security.cspace[j].type = CapType::Null;
-                t->security.cspace[j].rights = {0, 0, 0, 0};
-                t->security.cspace[j].badge = 0;
-                t->security.cspace[j].object = nullptr;
-                t->security.occupied_mask &= ~(1u << j);
             }
+        }
+    }
+
+    // 撤销全部标记槽位（保留调用方自身槽位）
+    for (int i = 0; i < total_tasks && i < Scheduler::MAX_TASKS; ++i) {
+        TaskControlBlock* t = Scheduler::instance().get_task(i);
+        if (!t)
+            continue;
+        uint32_t rmask = revoke_mask[i];
+        if (t == task) {
+            rmask &= ~(1u << slot_id);
+        }
+        while (rmask != 0) {
+            int j = Arch::find_lowest_bit(rmask);
+            rmask &= ~(1u << j);
+
+            Capability& c = t->security.cspace[j];
+            if (c.type == CapType::Endpoint && c.object) {
+                Endpoint* ep = static_cast<Endpoint*>(c.object);
+                if (t->ipc.waiting_endpoint == ep) {
+                    ep->cancel_waiter(t, IpcStatus::NoPermission);
+                }
+            }
+            if (c.object) {
+                c.object->release();
+            }
+            c.type = CapType::Null;
+            c.rights = {0, 0, 0, 0};
+            c.cdt_parent = kCdtNoParent;
+            c.badge = 0;
+            c.object = nullptr;
+            t->security.occupied_mask &= ~(1u << j);
         }
     }
     return true;
@@ -240,8 +328,8 @@ bool CSpace::cap_grant(TaskControlBlock* src_task, TaskControlBlock* dst_task, u
     if (src_cap.type == CapType::Null)
         return false;
 
-    // 跨任务转让必须持有 CAP_RIGHT_GRANT 权限：禁止不可转让的能力被转发给其他任务。
-    if (src_task != dst_task && !src_cap.rights.grant) {
+    // 转让（含同任务自授）必须持有 CAP_RIGHT_GRANT 权限：禁止绕过 grant 权限转发或改铸 badge。
+    if (!src_cap.rights.grant) {
         return false;
     }
 
@@ -268,6 +356,7 @@ bool CSpace::cap_grant(TaskControlBlock* src_task, TaskControlBlock* dst_task, u
     dst_cap.rights.read = req_r;
     dst_cap.rights.write = req_w;
     dst_cap.rights.grant = req_g;
+    dst_cap.cdt_parent = encode_cdt_parent(src_task->scheduler.id, src_slot);
     dst_cap.badge = badge;
     dst_task->security.occupied_mask |= (1u << dst_slot);
     return true;

@@ -40,6 +40,22 @@ public:
                                                 uintptr_t task_stack_base,
                                                 size_t task_stack_size,
                                                 bool need_write = false) noexcept;
+
+    // 安全用户态拷贝：校验权限与边界后再拷贝，消除 TOCTOU 并支持 MMU 跨页翻译
+    [[nodiscard]] static bool copy_from_user(void* kernel_dst, const void* user_src, size_t len,
+                                             const TaskControlBlock* task) noexcept;
+
+    [[nodiscard]] static bool copy_to_user(void* user_dst, const void* kernel_src, size_t len,
+                                           const TaskControlBlock* task) noexcept;
+
+    // 从用户态安全拷贝以 '\0' 结尾的字符串（上限 max_len 字节，含终止符）
+    [[nodiscard]] static bool copy_str_from_user(char* kernel_dst, size_t max_len, const char* user_src,
+                                                 const TaskControlBlock* task) noexcept;
+
+    // 跨任务安全拷贝（用于 IPC 在 MMU 独立地址空间或 MPU 共享地址空间之间搬运数据）
+    [[nodiscard]] static bool copy_between_tasks(const TaskControlBlock* dst_task, void* dst_ptr,
+                                                 const TaskControlBlock* src_task, const void* src_ptr,
+                                                 size_t len) noexcept;
 };
 
 } // namespace kernel

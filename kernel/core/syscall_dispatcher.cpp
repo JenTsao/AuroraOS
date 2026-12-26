@@ -15,44 +15,93 @@ extern "C" void uart_puts(const char* s);
 namespace auroraos {
 namespace kernel {
 
-SyscallDispatcher::SyscallHandlerFn SyscallDispatcher::syscall_table[256];
-
 void SyscallDispatcher::init() {
-    for (int i = 0; i < 256; ++i) {
-        syscall_table[i] = handle_unknown;
-    }
-    syscall_table[SYS_PRINT] = handle_print;
-    syscall_table[SYS_YIELD] = handle_yield;
-    syscall_table[SYS_SLEEP] = handle_sleep;
-    syscall_table[SYS_GET_TIME] = handle_get_time;
-    syscall_table[SYS_CAP_DERIVE] = handle_cap_derive;
-    syscall_table[SYS_CAP_MINT] = handle_cap_mint;
-    syscall_table[SYS_CAP_REVOKE] = handle_cap_revoke;
-    syscall_table[SYS_CAP_GRANT] = handle_cap_grant;
-    syscall_table[SYS_CAP_DELETE] = handle_cap_delete;
-    syscall_table[SYS_KILL] = handle_kill;
-    syscall_table[SYS_SIGACTION] = handle_sigaction;
-    syscall_table[SYS_SIGPROCMASK] = handle_sigprocmask;
-    syscall_table[SYS_TIMER_CREATE] = handle_timer_create;
-    syscall_table[SYS_TIMER_START] = handle_timer_start;
-    syscall_table[SYS_TIMER_STOP] = handle_timer_stop;
-    syscall_table[SYS_TIMER_DELETE] = handle_timer_delete;
-    syscall_table[SYS_TIMER_GET_TIME] = handle_timer_get_time;
-    syscall_table[SYS_IPC_CALL] = handle_ipc_call;
-    syscall_table[SYS_IPC_RECEIVE] = handle_ipc_receive;
-    syscall_table[SYS_IPC_REPLY] = handle_ipc_reply;
-    syscall_table[SYS_DEV_OPEN] = handle_dev_open;
-    syscall_table[SYS_DEV_READ] = handle_dev_read;
-    syscall_table[SYS_DEV_WRITE] = handle_dev_write;
-    syscall_table[SYS_DEV_IOCTL] = handle_dev_ioctl;
-    syscall_table[SYS_DEV_REGISTER] = handle_dev_register;
+    // 分发表已固化为 Flash 只读 switch，避免 1KB 可写 RAM 函数指针表被篡改或漏初始化。
 }
 
 void SyscallDispatcher::dispatch(InterruptFrame* frame, uint8_t svc_number) {
-    if (syscall_table[svc_number]) {
-        syscall_table[svc_number](frame);
-    } else {
+    switch (svc_number) {
+    case SYS_PRINT:
+        handle_print(frame);
+        break;
+    case SYS_YIELD:
+        handle_yield(frame);
+        break;
+    case SYS_SLEEP:
+        handle_sleep(frame);
+        break;
+    case SYS_GET_TIME:
+        handle_get_time(frame);
+        break;
+    case SYS_EXIT:
+        handle_exit(frame);
+        break;
+    case SYS_CAP_DERIVE:
+        handle_cap_derive(frame);
+        break;
+    case SYS_CAP_MINT:
+        handle_cap_mint(frame);
+        break;
+    case SYS_CAP_REVOKE:
+        handle_cap_revoke(frame);
+        break;
+    case SYS_CAP_GRANT:
+        handle_cap_grant(frame);
+        break;
+    case SYS_CAP_DELETE:
+        handle_cap_delete(frame);
+        break;
+    case SYS_KILL:
+        handle_kill(frame);
+        break;
+    case SYS_SIGACTION:
+        handle_sigaction(frame);
+        break;
+    case SYS_SIGPROCMASK:
+        handle_sigprocmask(frame);
+        break;
+    case SYS_TIMER_CREATE:
+        handle_timer_create(frame);
+        break;
+    case SYS_TIMER_START:
+        handle_timer_start(frame);
+        break;
+    case SYS_TIMER_STOP:
+        handle_timer_stop(frame);
+        break;
+    case SYS_TIMER_DELETE:
+        handle_timer_delete(frame);
+        break;
+    case SYS_TIMER_GET_TIME:
+        handle_timer_get_time(frame);
+        break;
+    case SYS_IPC_CALL:
+        handle_ipc_call(frame);
+        break;
+    case SYS_IPC_RECEIVE:
+        handle_ipc_receive(frame);
+        break;
+    case SYS_IPC_REPLY:
+        handle_ipc_reply(frame);
+        break;
+    case SYS_DEV_OPEN:
+        handle_dev_open(frame);
+        break;
+    case SYS_DEV_READ:
+        handle_dev_read(frame);
+        break;
+    case SYS_DEV_WRITE:
+        handle_dev_write(frame);
+        break;
+    case SYS_DEV_IOCTL:
+        handle_dev_ioctl(frame);
+        break;
+    case SYS_DEV_REGISTER:
+        handle_dev_register(frame);
+        break;
+    default:
         handle_unknown(frame);
+        break;
     }
 
     // 系统调用返回槽由 SVC 入口无条件装填。只有真的把调用者挂起的路径才允许
@@ -81,21 +130,22 @@ void SyscallDispatcher::handle_print(InterruptFrame* frame) {
         }
         return;
     }
-    bool safe = false;
-    for (size_t i = 0; i < MAX_PRINT_LEN; i++) {
-        const bool valid = SyscallValidator::validate_user_ptr(str + i, 1, cur, false);
-        if (!valid)
-            break;
-        if (str[i] == '\0') {
-            safe = true;
-            break;
-        }
-    }
-    if (!safe) {
+    // 拷贝到内核栈缓冲区再输出，消除用户态并发改写（TOCTOU）并兼容 MMU 地址空间
+    char kbuf[MAX_PRINT_LEN];
+    if (!SyscallValidator::copy_str_from_user(kbuf, MAX_PRINT_LEN, str, cur)) {
         uart_puts("[Kernel] SYS_PRINT: invalid ptr or no null terminator rejected\n");
         return;
     }
-    uart_puts(str);
+    uart_puts(kbuf);
+}
+
+void SyscallDispatcher::handle_exit(InterruptFrame* /*frame*/) {
+    AUDIT_HOOK_SVC(SYS_EXIT, 0);
+    TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+    if (cur) {
+        Scheduler::instance().terminate_task(cur->scheduler.id);
+        Scheduler::instance().schedule();
+    }
 }
 
 void SyscallDispatcher::handle_yield(InterruptFrame* /*frame*/) {
@@ -183,15 +233,15 @@ void SyscallDispatcher::handle_cap_grant(InterruptFrame* frame) {
     TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
     if (!cur)
         return;
-    const CapGrantDesc* desc = reinterpret_cast<const CapGrantDesc*>(frame->arg0);
-
-    if (!SyscallValidator::validate_user_ptr(desc, sizeof(CapGrantDesc), cur, false)) {
+    const CapGrantDesc* user_desc = reinterpret_cast<const CapGrantDesc*>(frame->arg0);
+    CapGrantDesc desc{};
+    if (!SyscallValidator::copy_from_user(&desc, user_desc, sizeof(CapGrantDesc), cur)) {
         uart_puts("[Kernel] SYS_CAP_GRANT: invalid desc ptr\n");
         frame->arg0 = static_cast<uint32_t>(-1);
         return;
     }
 
-    TaskControlBlock* target_tcb = Scheduler::instance().get_task_by_id(desc->target_task_id);
+    TaskControlBlock* target_tcb = Scheduler::instance().get_task_by_id(desc.target_task_id);
     if (!target_tcb) {
         uart_puts("[Kernel] SYS_CAP_GRANT: target task not found\n");
         frame->arg0 = static_cast<uint32_t>(-1);
@@ -204,6 +254,20 @@ void SyscallDispatcher::handle_cap_grant(InterruptFrame* frame) {
         uart_puts("[Kernel] SYS_CAP_GRANT: target task not alive\n");
         frame->arg0 = static_cast<uint32_t>(-1);
         return;
+    }
+
+    // 用户态防伪边界（对齐 SYS_CAP_MINT）：
+    // 1) 无论目标是否为自身，必须持有 CAP_RIGHT_GRANT；
+    // 2) 已绑定非零 badge 的能力禁止通过 SYS_CAP_GRANT（含自授予）改写为其它 badge。
+    if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User)) {
+        const Capability* src_cap = CSpace::cap_lookup(cur, desc.src_slot);
+        if (!src_cap || !src_cap->rights.grant || (src_cap->badge != 0 && desc.badge != src_cap->badge)) {
+            uart_puts("[Kernel] SYS_CAP_GRANT: grant right or badge policy violated\n");
+            frame->arg0 = static_cast<uint32_t>(-1);
+            Scheduler::instance().terminate_task(cur->scheduler.id);
+            Scheduler::instance().schedule();
+            return;
+        }
     }
 
     // 安全边界（AR-02）：SYS_CAP_GRANT 曾允许任意任务以全局 task_id 向
@@ -227,8 +291,9 @@ void SyscallDispatcher::handle_cap_grant(InterruptFrame* frame) {
         }
     }
 
-    if (!CSpace::cap_grant(cur, target_tcb, desc->src_slot, desc->dst_slot, desc->new_rights, desc->badge)) {
+    if (!CSpace::cap_grant(cur, target_tcb, desc.src_slot, desc.dst_slot, desc.new_rights, desc.badge)) {
         uart_puts("[Kernel] SYS_CAP_GRANT: failed\n");
+        frame->arg0 = static_cast<uint32_t>(-1);
         Scheduler::instance().terminate_task(cur->scheduler.id);
         Scheduler::instance().schedule();
     }
@@ -322,19 +387,17 @@ void SyscallDispatcher::handle_sigaction(InterruptFrame* frame) {
 
     SignalAction new_act{};
     if (act) {
-        if (!SyscallValidator::validate_user_ptr(act, sizeof(SignalAction), cur, false)) {
+        if (!SyscallValidator::copy_from_user(&new_act, act, sizeof(SignalAction), cur)) {
             frame->arg0 = static_cast<uint32_t>(-1);
             return;
         }
-        new_act = *act;
-        // 安全边界（P0）：信号 handler 由内核在 schedule()（SVC/Handler
-        // 特权上下文）中同步调用。用户任务若能注册任意函数指针，等于
-        // 获得以特权态执行任意地址代码的提权原语。User 特权任务注册的
-        // handler 必须位于该任务自身可访问的内存区域内；Kernel 特权任务
-        // （含宿主机测试任务）不受此限。
-        if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) && new_act.sa_handler != nullptr &&
-            !SyscallValidator::validate_user_ptr(reinterpret_cast<const void*>(new_act.sa_handler), 1, cur, false)) {
-            uart_puts("[Kernel] SYS_SIGACTION: handler outside task memory rejected\n");
+        // 安全边界（P0）：当前内核在 schedule()（Handler/特权上下文）中同步
+        // 派发信号，尚未实现跨架构非特权态 signal trampoline + sigreturn。
+        // 因此严禁 User 特权任务注册任意自定义函数指针（否则等同于特权态
+        // 任意代码执行提权）；User 任务仅允许传入 nullptr 恢复默认行为，
+        // Kernel 特权任务不受此限。
+        if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) && new_act.sa_handler != nullptr) {
+            uart_puts("[Kernel] SYS_SIGACTION: user signal handler rejected (no user trampoline)\n");
             frame->arg0 = static_cast<uint32_t>(-1);
             return;
         }
@@ -342,7 +405,11 @@ void SyscallDispatcher::handle_sigaction(InterruptFrame* frame) {
 
     // 全部输入校验通过后再执行输出与更新，保证失败路径原子性。
     if (oldact) {
-        *oldact = cur->security.sig_actions[sig];
+        const SignalAction prev = cur->security.sig_actions[sig];
+        if (!SyscallValidator::copy_to_user(oldact, &prev, sizeof(SignalAction), cur)) {
+            frame->arg0 = static_cast<uint32_t>(-1);
+            return;
+        }
     }
     if (act) {
         cur->security.sig_actions[sig] = new_act;
@@ -367,7 +434,7 @@ void SyscallDispatcher::handle_sigprocmask(InterruptFrame* frame) {
 
     uint32_t new_mask = 0;
     if (set) {
-        if (!SyscallValidator::validate_user_ptr(set, sizeof(uint32_t), cur, false)) {
+        if (!SyscallValidator::copy_from_user(&new_mask, set, sizeof(uint32_t), cur)) {
             frame->arg0 = static_cast<uint32_t>(-1);
             return;
         }
@@ -375,12 +442,15 @@ void SyscallDispatcher::handle_sigprocmask(InterruptFrame* frame) {
             frame->arg0 = static_cast<uint32_t>(-1);
             return;
         }
-        new_mask = *set;
         sigdelset(&new_mask, SIGKILL);
     }
 
     if (oldset) {
-        *oldset = cur->security.signal_mask;
+        const uint32_t prev_mask = cur->security.signal_mask;
+        if (!SyscallValidator::copy_to_user(oldset, &prev_mask, sizeof(uint32_t), cur)) {
+            frame->arg0 = static_cast<uint32_t>(-1);
+            return;
+        }
     }
 
     if (set) {
@@ -404,17 +474,17 @@ void SyscallDispatcher::handle_ipc_call(InterruptFrame* frame) {
     uint32_t cap_id = frame->arg0;
     void* msg = reinterpret_cast<void*>(frame->arg1);
     uint32_t len = frame->arg2;
-    const IpcReplyDesc* desc = reinterpret_cast<const IpcReplyDesc*>(frame->arg3);
-
-    if (!SyscallValidator::validate_user_ptr(desc, sizeof(IpcReplyDesc), cur, false)) {
+    const IpcReplyDesc* user_desc = reinterpret_cast<const IpcReplyDesc*>(frame->arg3);
+    IpcReplyDesc desc{};
+    if (!SyscallValidator::copy_from_user(&desc, user_desc, sizeof(IpcReplyDesc), cur)) {
         uart_puts("[Kernel] SYS_IPC_CALL: invalid desc ptr\n");
         frame->arg0 = static_cast<uint32_t>(IpcStatus::Invalid);
         return;
     }
 
-    void* reply_buf = desc->buf;
-    uint32_t max_reply_len = desc->max_len;
-    uint32_t timeout_ms = desc->timeout_ms;
+    void* reply_buf = desc.buf;
+    uint32_t max_reply_len = desc.max_len;
+    uint32_t timeout_ms = desc.timeout_ms;
 
     if (len > 0 && !SyscallValidator::validate_user_ptr(msg, len, cur, false)) {
         uart_puts("[Kernel] SYS_IPC_CALL: invalid msg ptr\n");
@@ -499,36 +569,20 @@ void SyscallDispatcher::handle_dev_open(InterruptFrame* frame) {
         return;
     }
 
-    const DevOpenDesc* desc = reinterpret_cast<const DevOpenDesc*>(frame->arg0);
-
-    if (!SyscallValidator::validate_user_ptr(desc, sizeof(DevOpenDesc), cur, false)) {
+    const DevOpenDesc* user_desc = reinterpret_cast<const DevOpenDesc*>(frame->arg0);
+    DevOpenDesc desc{};
+    if (!SyscallValidator::copy_from_user(&desc, user_desc, sizeof(DevOpenDesc), cur) || !desc.name) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    if (!desc->name) {
+    char kname[DeviceEntry::NAME_MAX_LEN];
+    if (!SyscallValidator::copy_str_from_user(kname, DeviceEntry::NAME_MAX_LEN, desc.name, cur) || kname[0] == '\0') {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    // 验证 desc->name 在 DeviceEntry::NAME_MAX_LEN (32) 字节内为合法字符串且以 \0 结尾
-    bool name_valid = false;
-    for (size_t i = 0; i < DeviceEntry::NAME_MAX_LEN; ++i) {
-        if (!SyscallValidator::validate_user_ptr(desc->name + i, 1, cur, false)) {
-            break;
-        }
-        if (desc->name[i] == '\0') {
-            name_valid = (i > 0); // 非空且以 \0 结尾
-            break;
-        }
-    }
-
-    if (!name_valid) {
-        frame->arg0 = static_cast<uint32_t>(-2);
-        return;
-    }
-
-    int res = DeviceRegistry::instance().open_device(cur, desc->name, desc->dst_slot, desc->rights);
+    int res = DeviceRegistry::instance().open_device(cur, kname, desc.dst_slot, desc.rights);
     frame->arg0 = static_cast<uint32_t>(res);
 }
 
@@ -540,25 +594,25 @@ void SyscallDispatcher::handle_dev_read(InterruptFrame* frame) {
         return;
     }
 
-    const DevIoDesc* desc = reinterpret_cast<const DevIoDesc*>(frame->arg0);
-
-    if (!SyscallValidator::validate_user_ptr(desc, sizeof(DevIoDesc), cur, false)) {
+    const DevIoDesc* user_desc = reinterpret_cast<const DevIoDesc*>(frame->arg0);
+    DevIoDesc desc{};
+    if (!SyscallValidator::copy_from_user(&desc, user_desc, sizeof(DevIoDesc), cur)) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    if (desc->len > 0x7FFFFFFFu || desc->offset > 0x7FFFFFFFu) {
+    if (desc.len > 0x7FFFFFFFu || desc.offset > 0x7FFFFFFFu) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    if (desc->len > 0 && !SyscallValidator::validate_user_ptr(desc->buf, desc->len, cur, true)) {
+    if (desc.len > 0 && !SyscallValidator::validate_user_ptr(desc.buf, desc.len, cur, true)) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    int res = DeviceRegistry::instance().device_read(cur, desc->cap_slot, static_cast<char*>(desc->buf),
-                                                     static_cast<int>(desc->len), static_cast<int>(desc->offset));
+    int res = DeviceRegistry::instance().device_read(cur, desc.cap_slot, static_cast<char*>(desc.buf),
+                                                     static_cast<int>(desc.len), static_cast<int>(desc.offset));
     frame->arg0 = static_cast<uint32_t>(res);
 }
 
@@ -570,25 +624,25 @@ void SyscallDispatcher::handle_dev_write(InterruptFrame* frame) {
         return;
     }
 
-    const DevIoDesc* desc = reinterpret_cast<const DevIoDesc*>(frame->arg0);
-
-    if (!SyscallValidator::validate_user_ptr(desc, sizeof(DevIoDesc), cur, false)) {
+    const DevIoDesc* user_desc = reinterpret_cast<const DevIoDesc*>(frame->arg0);
+    DevIoDesc desc{};
+    if (!SyscallValidator::copy_from_user(&desc, user_desc, sizeof(DevIoDesc), cur)) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    if (desc->len > 0x7FFFFFFFu || desc->offset > 0x7FFFFFFFu) {
+    if (desc.len > 0x7FFFFFFFu || desc.offset > 0x7FFFFFFFu) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    if (desc->len > 0 && !SyscallValidator::validate_user_ptr(desc->buf, desc->len, cur, false)) {
+    if (desc.len > 0 && !SyscallValidator::validate_user_ptr(desc.buf, desc.len, cur, false)) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    int res = DeviceRegistry::instance().device_write(cur, desc->cap_slot, static_cast<const char*>(desc->buf),
-                                                      static_cast<int>(desc->len), static_cast<int>(desc->offset));
+    int res = DeviceRegistry::instance().device_write(cur, desc.cap_slot, static_cast<const char*>(desc.buf),
+                                                      static_cast<int>(desc.len), static_cast<int>(desc.offset));
     frame->arg0 = static_cast<uint32_t>(res);
 }
 
@@ -600,25 +654,25 @@ void SyscallDispatcher::handle_dev_ioctl(InterruptFrame* frame) {
         return;
     }
 
-    const DevIoctlDesc* desc = reinterpret_cast<const DevIoctlDesc*>(frame->arg0);
-
-    if (!SyscallValidator::validate_user_ptr(desc, sizeof(DevIoctlDesc), cur, false)) {
+    const DevIoctlDesc* user_desc = reinterpret_cast<const DevIoctlDesc*>(frame->arg0);
+    DevIoctlDesc desc{};
+    if (!SyscallValidator::copy_from_user(&desc, user_desc, sizeof(DevIoctlDesc), cur)) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    // 安全边界（AR-03）：desc->arg 曾原样透传给驱动 ioctl。任何按 request
+    // 安全边界（AR-03）：desc.arg 曾原样透传给驱动 ioctl。任何按 request
     // 语义解引用 arg 的驱动都会把用户提供的任意地址当作内核可写指针。
     // User 特权任务的 arg 必须指向该任务自身可访问内存；arg 为空或数值型
     // 请求由 Kernel 特权任务调用时不受影响。
-    if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) && desc->arg != nullptr &&
-        !SyscallValidator::validate_user_ptr(desc->arg, 1, cur, false)) {
+    if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) && desc.arg != nullptr &&
+        !SyscallValidator::validate_user_ptr(desc.arg, 1, cur, false)) {
         uart_puts("[Kernel] SYS_DEV_IOCTL: arg outside task memory rejected\n");
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    int res = DeviceRegistry::instance().device_ioctl(cur, desc->cap_slot, static_cast<int>(desc->request), desc->arg);
+    int res = DeviceRegistry::instance().device_ioctl(cur, desc.cap_slot, static_cast<int>(desc.request), desc.arg);
     frame->arg0 = static_cast<uint32_t>(res);
 }
 
@@ -677,13 +731,14 @@ void SyscallDispatcher::handle_timer_create(InterruptFrame* frame) {
         return;
     }
 
-    const ProcessTimerDesc* desc = reinterpret_cast<const ProcessTimerDesc*>(frame->arg0);
-    if (!desc || !SyscallValidator::validate_user_ptr(desc, sizeof(ProcessTimerDesc), cur, false)) {
+    const ProcessTimerDesc* user_desc = reinterpret_cast<const ProcessTimerDesc*>(frame->arg0);
+    ProcessTimerDesc desc{};
+    if (!user_desc || !SyscallValidator::copy_from_user(&desc, user_desc, sizeof(ProcessTimerDesc), cur)) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    int timer_id = ProcessTimerManager::instance().create_timer(cur, desc);
+    int timer_id = ProcessTimerManager::instance().create_timer(cur, &desc);
     frame->arg0 = static_cast<uint32_t>(timer_id);
 }
 
@@ -696,13 +751,18 @@ void SyscallDispatcher::handle_timer_start(InterruptFrame* frame) {
     }
 
     uint32_t timer_id = frame->arg0;
-    const ProcessTimerDesc* desc = reinterpret_cast<const ProcessTimerDesc*>(frame->arg1);
-    if (desc && !SyscallValidator::validate_user_ptr(desc, sizeof(ProcessTimerDesc), cur, false)) {
-        frame->arg0 = static_cast<uint32_t>(-2);
-        return;
+    const ProcessTimerDesc* user_desc = reinterpret_cast<const ProcessTimerDesc*>(frame->arg1);
+    ProcessTimerDesc desc{};
+    const ProcessTimerDesc* desc_ptr = nullptr;
+    if (user_desc) {
+        if (!SyscallValidator::copy_from_user(&desc, user_desc, sizeof(ProcessTimerDesc), cur)) {
+            frame->arg0 = static_cast<uint32_t>(-2);
+            return;
+        }
+        desc_ptr = &desc;
     }
 
-    int res = ProcessTimerManager::instance().start_timer(cur, timer_id, desc);
+    int res = ProcessTimerManager::instance().start_timer(cur, timer_id, desc_ptr);
     frame->arg0 = static_cast<uint32_t>(res);
 }
 
@@ -742,12 +802,17 @@ void SyscallDispatcher::handle_timer_get_time(InterruptFrame* frame) {
 
     uint32_t timer_id = frame->arg0;
     uint32_t* out_ptr = reinterpret_cast<uint32_t*>(frame->arg1);
+    uint32_t remaining = 0;
     if (!out_ptr || !SyscallValidator::validate_user_ptr(out_ptr, sizeof(uint32_t), cur, true)) {
         frame->arg0 = static_cast<uint32_t>(-2);
         return;
     }
 
-    int res = ProcessTimerManager::instance().get_time(cur, timer_id, out_ptr);
+    int res = ProcessTimerManager::instance().get_time(cur, timer_id, &remaining);
+    if (res == 0 && !SyscallValidator::copy_to_user(out_ptr, &remaining, sizeof(uint32_t), cur)) {
+        frame->arg0 = static_cast<uint32_t>(-2);
+        return;
+    }
     frame->arg0 = static_cast<uint32_t>(res);
 }
 

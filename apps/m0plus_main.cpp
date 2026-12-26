@@ -14,6 +14,7 @@
 #include "procfs.hpp"
 #include "device.hpp"
 #include "syscall.hpp"
+#include "syscall_dispatcher.hpp"
 #include "task.hpp"
 #include "uart_device.hpp"
 
@@ -39,6 +40,7 @@ void idle_task_entry(void) {
 
 extern "C" void kernel_main(void) {
     uart_init();
+    auroraos::kernel::SyscallDispatcher::init();
     KernelHeap::instance().init(&_heap_start, &_heap_end);
 
     // 初始化 VFS

@@ -11,6 +11,10 @@
 
 .section .init, "ax"
 _start:
+    /* Park secondary harts so SMP QEMU boots do not race on _estack or BSS */
+    csrr t0, mhartid
+    bnez t0, halt
+
     /* Setup stack */
     la sp, _estack
 

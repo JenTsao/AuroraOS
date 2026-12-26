@@ -107,6 +107,68 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
     __builtin_unreachable();
 }
 
+// =====================================================================
+// L1 Cache 运行时维护接口（ARMv7-M ARM §B3.2.22，32-byte cache line）
+// 用于 DMA 一致性（TX 前 clean，RX 后 invalidate）与动态代码加载（ELF）。
+// =====================================================================
+#define ARCH_HAS_CACHE_OPS 1
+constexpr uintptr_t SCB_ICIALLU_ADDR = 0xE000EF50U;
+constexpr uintptr_t SCB_DCIMVAC_ADDR = 0xE000EF5CU;
+constexpr uintptr_t SCB_DCCMVAC_ADDR = 0xE000EF68U;
+constexpr uintptr_t SCB_DCCIMVAC_ADDR = 0xE000EF70U;
+constexpr size_t DCACHE_LINE_SIZE = 32u;
+
+inline void dcache_clean(const void* addr, size_t len) noexcept {
+    if (!addr || len == 0) {
+        return;
+    }
+    uintptr_t cur = reinterpret_cast<uintptr_t>(addr) & ~(DCACHE_LINE_SIZE - 1u);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(addr) + len;
+    __asm__ volatile("dsb" : : : "memory");
+    volatile uint32_t* const reg = reinterpret_cast<volatile uint32_t*>(SCB_DCCMVAC_ADDR);
+    while (cur < end) {
+        *reg = static_cast<uint32_t>(cur);
+        cur += DCACHE_LINE_SIZE;
+    }
+    __asm__ volatile("dsb\n\tisb" : : : "memory");
+}
+
+inline void dcache_invalidate(void* addr, size_t len) noexcept {
+    if (!addr || len == 0) {
+        return;
+    }
+    uintptr_t cur = reinterpret_cast<uintptr_t>(addr) & ~(DCACHE_LINE_SIZE - 1u);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(addr) + len;
+    __asm__ volatile("dsb" : : : "memory");
+    volatile uint32_t* const reg = reinterpret_cast<volatile uint32_t*>(SCB_DCIMVAC_ADDR);
+    while (cur < end) {
+        *reg = static_cast<uint32_t>(cur);
+        cur += DCACHE_LINE_SIZE;
+    }
+    __asm__ volatile("dsb\n\tisb" : : : "memory");
+}
+
+inline void dcache_clean_invalidate(void* addr, size_t len) noexcept {
+    if (!addr || len == 0) {
+        return;
+    }
+    uintptr_t cur = reinterpret_cast<uintptr_t>(addr) & ~(DCACHE_LINE_SIZE - 1u);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(addr) + len;
+    __asm__ volatile("dsb" : : : "memory");
+    volatile uint32_t* const reg = reinterpret_cast<volatile uint32_t*>(SCB_DCCIMVAC_ADDR);
+    while (cur < end) {
+        *reg = static_cast<uint32_t>(cur);
+        cur += DCACHE_LINE_SIZE;
+    }
+    __asm__ volatile("dsb\n\tisb" : : : "memory");
+}
+
+inline void icache_invalidate() noexcept {
+    __asm__ volatile("dsb" : : : "memory");
+    *reinterpret_cast<volatile uint32_t*>(SCB_ICIALLU_ADDR) = 0u;
+    __asm__ volatile("dsb\n\tisb" : : : "memory");
+}
+
 } // namespace Arch
 
 #endif // ARCH_IMPL_HPP

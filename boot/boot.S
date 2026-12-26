@@ -6,6 +6,7 @@
 
 .global _start
 .global Reset_Handler
+.global g_pfnVectors
 
 .section .isr_vector, "a", %progbits
     .type g_pfnVectors, %object

@@ -12,6 +12,7 @@
 .extern g_current_tcb_ptr  /* 声明外部 C++ 全局指针：当前运行的 TCB */
 .extern g_next_tcb_ptr     /* 声明外部 C++ 全局指针：即将运行的 TCB */
 .extern mpu_switch_sandbox /* 动态更新新任务的 MPU 用户沙盒 */
+.extern pendsv_metrics_hook /* 上下文切换耗时度量钩子 */
 
 .section .text
 .thumb_func
@@ -58,10 +59,11 @@ restore_context:
     msr control, r0
     isb                         /* 指令同步屏障 */
 
-    /* 切换 MPU 用户沙盒（push 2 词保持 MSP 8 字节对齐） */
+    /* 切换 MPU 用户沙盒并上报上下文切换耗时（push 2 词保持 MSP 8 字节对齐） */
     push {r3, lr}
     mov r0, r3
     bl mpu_switch_sandbox
+    bl pendsv_metrics_hook
     pop {r3, lr}
 
     /* 从新任务的 TCB 中加载栈顶指针到 R0 ([tcb+12] = task.stack_ptr) */

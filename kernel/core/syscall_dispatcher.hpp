@@ -20,12 +20,11 @@ public:
     static void dispatch(InterruptFrame* frame, uint8_t svc_number);
 
 private:
-    static SyscallHandlerFn syscall_table[256];
-
-    // Handlers
+    // Handlers (immutable Flash switch dispatch — zero RAM/BSS syscall table)
     static void handle_print(InterruptFrame* frame);
     static void handle_yield(InterruptFrame* frame);
     static void handle_sleep(InterruptFrame* frame);
+    static void handle_exit(InterruptFrame* frame);
     static void handle_cap_derive(InterruptFrame* frame);
     static void handle_cap_mint(InterruptFrame* frame);
     static void handle_cap_revoke(InterruptFrame* frame);

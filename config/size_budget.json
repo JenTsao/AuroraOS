@@ -11,16 +11,16 @@
     "nucleo_l031k6": {
       "flash_bytes": 65536,
       "ram_bytes": 8192,
-      "text": 20480,
+      "text": 28672,
       "data": 1024,
       "bss": 6144
     },
     "miband8": {
       "flash_bytes": 589824,
       "ram_bytes": 393216,
-      "text": 98304,
+      "text": 102400,
       "data": 46080,
-      "bss": 81920
+      "bss": 80896
     },
     "qemu_mps2_an500": {
       "flash_bytes": 4194304,

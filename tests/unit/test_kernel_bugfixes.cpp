@@ -564,3 +564,122 @@ TEST(KernelBugfixTest, WakeLockNestedShortAcquireDoesNotShortenPermanentLock) {
     EXPECT_TRUE(reg.is_held(77));
     reg.reset();
 }
+
+// -----------------------------------------------------------------------------
+// 9. P0 Security & Isolation Fixes (CDT, Self-Grant, User Signals, Safe Copy, SYS_EXIT)
+// -----------------------------------------------------------------------------
+TEST(KernelBugfixTest, CdtRevokeProtectsParentAndSiblingsAndReparentsOnDelete) {
+    Scheduler::instance().init();
+    TaskControlBlock* root = make_test_task();
+    TaskControlBlock* child_a = make_test_task();
+    TaskControlBlock* sibling_b = make_test_task();
+    TaskControlBlock* grandchild = make_test_task();
+    ASSERT_NE(root, nullptr);
+    ASSERT_NE(child_a, nullptr);
+    ASSERT_NE(sibling_b, nullptr);
+    ASSERT_NE(grandchild, nullptr);
+
+    Endpoint ep;
+    ASSERT_TRUE(CSpace::cap_insert(root, 0, Capability{CapType::Endpoint, {true, true, true, 0}, 0, &ep}));
+    ASSERT_TRUE(CSpace::cap_grant(root, child_a, 0, 1, CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_GRANT, 10));
+    ASSERT_TRUE(CSpace::cap_grant(root, sibling_b, 0, 2, CAP_RIGHT_READ | CAP_RIGHT_WRITE, 20));
+    ASSERT_TRUE(CSpace::cap_grant(child_a, grandchild, 1, 3, CAP_RIGHT_READ, 30));
+
+    // Derived child_a revoking must ONLY revoke its own descendant (grandchild),
+    // never its parent (root) or unrelated sibling (sibling_b).
+    ASSERT_TRUE(CSpace::cap_revoke(child_a, 1));
+    EXPECT_NE(CSpace::cap_lookup(root, 0), nullptr);
+    EXPECT_NE(CSpace::cap_lookup(child_a, 1), nullptr);
+    EXPECT_NE(CSpace::cap_lookup(sibling_b, 2), nullptr);
+    EXPECT_EQ(CSpace::cap_lookup(grandchild, 3), nullptr);
+
+    // Re-grant grandchild from child_a, then delete intermediate node child_a:
+    // grandchild must be reparented to root so root's cap_revoke still revokes it.
+    ASSERT_TRUE(CSpace::cap_grant(child_a, grandchild, 1, 3, CAP_RIGHT_READ, 31));
+    ASSERT_TRUE(CSpace::cap_delete(child_a, 1));
+    EXPECT_NE(CSpace::cap_lookup(grandchild, 3), nullptr);
+
+    ASSERT_TRUE(CSpace::cap_revoke(root, 0));
+    EXPECT_NE(CSpace::cap_lookup(root, 0), nullptr);
+    EXPECT_EQ(CSpace::cap_lookup(sibling_b, 2), nullptr);
+    EXPECT_EQ(CSpace::cap_lookup(grandchild, 3), nullptr);
+}
+
+TEST(KernelBugfixTest, SelfGrantRequiresGrantRight) {
+    Scheduler::instance().init();
+    TaskControlBlock* utask = make_test_task(TaskPriority::Normal, TaskPrivilege::User, 12);
+    ASSERT_NE(utask, nullptr);
+
+    Endpoint ep;
+    // Capability without CAP_RIGHT_GRANT must NOT be grantable even to self
+    ASSERT_TRUE(CSpace::cap_insert(utask, 0, Capability{CapType::Endpoint, {true, true, false, 0}, 42, &ep}));
+    EXPECT_FALSE(CSpace::cap_grant(utask, utask, 0, 1, CAP_RIGHT_READ, 999));
+    EXPECT_EQ(CSpace::cap_lookup(utask, 1), nullptr);
+}
+
+TEST(KernelBugfixTest, DispatchSignalsNeverExecutesUserHandlerInPrivilegedContext) {
+    Scheduler::instance().init();
+    TaskControlBlock* utask = make_test_task(TaskPriority::Normal, TaskPrivilege::User, 12);
+    ASSERT_NE(utask, nullptr);
+
+    static bool user_handler_ran = false;
+    user_handler_ran = false;
+    utask->security.sig_actions[SIGUSR1].sa_handler = [](int) { user_handler_ran = true; };
+    ASSERT_TRUE(Scheduler::instance().send_signal(utask->scheduler.id, SIGUSR1));
+
+    Scheduler::instance().dispatch_signals(utask);
+    EXPECT_FALSE(user_handler_ran) << "User signal handler must never execute directly in privileged kernel context";
+    EXPECT_EQ(utask->security.sig_actions[SIGUSR1].sa_handler, nullptr);
+}
+
+TEST(KernelBugfixTest, CopyFromUserToUserAndStrEnforceIsolation) {
+    Scheduler::instance().init();
+    TaskControlBlock* utask = make_test_task(TaskPriority::Normal, TaskPrivilege::User, 12);
+    ASSERT_NE(utask, nullptr);
+
+    // Valid region inside user stack (above 512B SRD guard subregion 0)
+    uint8_t* user_buf = reinterpret_cast<uint8_t*>(utask->memory.stack_base) + 512;
+    const char src_msg[] = "aurora_p0";
+    ASSERT_TRUE(SyscallValidator::copy_to_user(user_buf, src_msg, sizeof(src_msg), utask));
+
+    char dst_msg[32] = {};
+    ASSERT_TRUE(SyscallValidator::copy_str_from_user(dst_msg, sizeof(dst_msg),
+                                                     reinterpret_cast<const char*>(user_buf), utask));
+    EXPECT_STREQ(dst_msg, "aurora_p0");
+
+    // Truncated max_len without NUL terminator must fail
+    char tiny[4] = {};
+    EXPECT_FALSE(SyscallValidator::copy_str_from_user(tiny, sizeof(tiny),
+                                                      reinterpret_cast<const char*>(user_buf), utask));
+
+    // Accessing disabled SRD guard subregion 0 must fail for User task
+    uint8_t* guard_ptr = reinterpret_cast<uint8_t*>(utask->memory.stack_base);
+    uint8_t byte = 0xAB;
+    EXPECT_FALSE(SyscallValidator::copy_to_user(guard_ptr, &byte, 1, utask));
+    EXPECT_FALSE(SyscallValidator::copy_from_user(&byte, guard_ptr, 1, utask));
+
+    // Accessing kernel-owned static memory must fail for User task
+    static uint8_t kernel_secret[16] = {1, 2, 3, 4};
+    uint8_t leaked[16] = {};
+    EXPECT_FALSE(SyscallValidator::copy_from_user(leaked, kernel_secret, sizeof(leaked), utask));
+
+    // Cross-task copy_between_tasks copies payload cleanly
+    TaskControlBlock* other = make_test_task(TaskPriority::Normal, TaskPrivilege::User, 12);
+    ASSERT_NE(other, nullptr);
+    uint8_t* other_buf = reinterpret_cast<uint8_t*>(other->memory.stack_base) + 512;
+    ASSERT_TRUE(SyscallValidator::copy_between_tasks(other, other_buf, utask, user_buf, sizeof(src_msg)));
+    EXPECT_STREQ(reinterpret_cast<const char*>(other_buf), "aurora_p0");
+}
+
+TEST(KernelBugfixTest, SysExitTerminatesCurrentTask) {
+    Scheduler::instance().init();
+    SyscallDispatcher::init();
+    TaskControlBlock* t = make_test_task(TaskPriority::Normal, TaskPrivilege::User, 12);
+    ASSERT_NE(t, nullptr);
+
+    g_current_tcb_ptr = t;
+    InterruptFrame frame{};
+    SyscallDispatcher::dispatch(&frame, SYS_EXIT);
+    EXPECT_EQ(t->scheduler.state, TaskState::Terminated);
+    g_current_tcb_ptr = nullptr;
+}

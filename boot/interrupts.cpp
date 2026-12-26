@@ -21,52 +21,6 @@ volatile uint32_t isr_enter_cycle = 0;
 // =====================================================================
 volatile uint32_t g_sw_cycle_count = 0;
 
-// ────────────────────────────────────────────────────────────────
-// SyscallValidator — kernel-side parameter validation for SVC calls.
-// All functions are noexcept; they never throw or call user code.
-// ────────────────────────────────────────────────────────────────
-namespace SyscallValidator {
-
-// Flash region boundaries exposed by the linker script.
-// Defined as weak to allow host-test stubs to override them.
-extern "C" __attribute__((weak)) uint32_t _flash_start;
-extern "C" __attribute__((weak)) uint32_t _flash_end;
-
-// Validate that [ptr, ptr+len) lies entirely within either:
-//   (a) the calling task’s stack region, or
-//   (b) the read-only Flash segment (for string literals).
-// Returns true if the range is safe to dereference in kernel context.
-[[nodiscard]] inline bool validate_user_ptr(const void* ptr, size_t len, uintptr_t task_stack_base,
-                                            size_t task_stack_size) noexcept {
-    if (!ptr)
-        return false;
-    const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
-    const uintptr_t end = p + len;
-    // Integer wrap-around check
-    if (end < p)
-        return false;
-
-    // (a) Within the task’s own stack
-    if (task_stack_size > 0) {
-        const bool in_stack = (p >= task_stack_base) && (end <= task_stack_base + task_stack_size);
-        if (in_stack)
-            return true;
-    }
-
-    // (b) Within read-only Flash (for string literals passed as SYS_PRINT arg)
-    const uintptr_t flash_s = reinterpret_cast<uintptr_t>(&_flash_start);
-    const uintptr_t flash_e = reinterpret_cast<uintptr_t>(&_flash_end);
-    if (flash_s != flash_e) { // linker symbols valid
-        const bool in_flash = (p >= flash_s) && (end <= flash_e);
-        if (in_flash)
-            return true;
-    }
-
-    return false;
-}
-
-} // namespace SyscallValidator
-
 // 供 PendSV 汇编读取的两个全局 TCB 指针
 // 声明为非 volatile：汇编直接使用符号地址，编译器临界区内通过 Arch:: 保护
 extern "C" {
@@ -111,7 +65,11 @@ void SVC_Handler_C(InterruptFrame* frame) {
 #elif defined(ARCH_AARCH64)
     const uint8_t svc_number = static_cast<uint8_t>(frame->x[8]);
 #else
-    // 通过 PC 回溯到 SVC 指令，提取 8 位系统调用号
+    // 通过 PC 回溯到 SVC 指令，提取 8 位系统调用号（先校验 PC >= 2 防低地址解引用）
+    if (frame->pc < 2u) {
+        auroraos::kernel::SyscallDispatcher::dispatch(frame, 0xFFu);
+        return;
+    }
     const uint16_t svc_instr = reinterpret_cast<const uint16_t*>(frame->pc)[-1];
     const uint8_t svc_number = static_cast<uint8_t>(svc_instr & 0xFF);
 #endif

@@ -26,10 +26,18 @@ struct CapRights {
 };
 
 struct Capability {
-    CapType type;
-    CapRights rights;
-    uint32_t badge;       // Endpoint badge for IPC identification
-    KernelObject* object; // Pointer to KernelObject
+    CapType type = CapType::Null;
+    CapRights rights = {false, false, false, 0};
+    // CDT 父节点编码：0 表示根节点（无父能力）；非 0 为 ((parent_task_id + 1) << 4) | parent_slot。
+    // 复用 type/rights 与 badge 之间原有的 2 字节对齐填充，不增加 Capability/TCB 内存占用。
+    uint16_t cdt_parent = 0;
+    uint32_t badge = 0;             // Endpoint badge for IPC identification
+    KernelObject* object = nullptr; // Pointer to KernelObject
+
+    constexpr Capability() noexcept = default;
+
+    constexpr Capability(CapType t, CapRights r, uint32_t b, KernelObject* obj) noexcept
+        : type(t), rights(r), cdt_parent(0), badge(b), object(obj) {}
 };
 
 constexpr int MAX_CSPACE_SLOTS = 16;

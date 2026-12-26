@@ -5,10 +5,22 @@
 #include "apollo_gpio_regs.hpp"
 #include "../../../hal/gpio_hal.hpp"
 
+#ifndef AURORA_HOST_TEST
+extern "C" uint32_t g_pfnVectors[];
+#endif
+
 // ============================================================
 // 板级硬件初始化：配置 96MHz 时钟树、GPIO、外设电源
 // ============================================================
 void board_hardware_init(void) {
+#ifndef AURORA_HOST_TEST
+    // MiBand 8 固件链接在 0x00070000 偏移（位于 Bootloader 之后），
+    // 必须显式重定位 SCB->VTOR 指向固件自身的向量表 g_pfnVectors。
+    volatile uint32_t* const scb_vtor = reinterpret_cast<volatile uint32_t*>(0xE000ED08U);
+    *scb_vtor = reinterpret_cast<uint32_t>(g_pfnVectors);
+    __asm__ volatile("dsb\n\tisb" : : : "memory");
+#endif
+
     // --- Step 1: 使能 Apollo3 HFRC (96MHz 主时钟) ---
     // Apollo3 的时钟源选择：
     //   - HFRC (High-Frequency RC) = 96MHz 标称（上电默认）

@@ -7,6 +7,7 @@
 #include "arch_api.hpp"
 #include "memory.hpp"
 #include "task.hpp"
+#include "syscall_dispatcher.hpp"
 #include "frame_scheduler_v2.hpp"
 #include "power_manager.hpp"
 #include "sensor_framework.hpp"
@@ -84,7 +85,8 @@ extern "C" void miband_kernel_main(void) {
         KernelHeap::instance().init(&_heap_start, &_heap_end);
     }
 
-    // 4. 微内核调度器就绪
+    // 4. 系统调用分发器与微内核调度器就绪
+    auroraos::kernel::SyscallDispatcher::init();
     Scheduler& sched = Scheduler::instance();
     sched.init();
 
@@ -109,20 +111,10 @@ extern "C" void miband_kernel_main(void) {
     sched.create_task(idle_task, idle_stack, 128 * sizeof(uint32_t), TaskPriority::Idle); // 绝对最低优先级 0
 
     // ========================================================
-    // 6. 激活内核心跳并点火升空！
+    // 6. 激活内核心跳并点火升空（通过 sched.start() 正确初始化
+    //    g_current_tcb_ptr / g_next_tcb_ptr、SysTick 与 PSP）
     // ========================================================
-
-    volatile uint32_t* syst_ctrl = reinterpret_cast<volatile uint32_t*>(0xE000E010);
-    volatile uint32_t* syst_load = reinterpret_cast<volatile uint32_t*>(0xE000E014);
-    volatile uint32_t* syst_val = reinterpret_cast<volatile uint32_t*>(0xE000E018);
-    *syst_load = (SYSTEM_CORE_CLOCK / 1000) - 1;    // 1ms tick period
-    *syst_val = 0;                                  // clear current value
-    *syst_ctrl = (1u << 2) | (1u << 1) | (1u << 0); // CLKSOURCE=core, TICKINT=on, ENABLE=on
-
-    // 触发系统首次上下文切换，跳入最高优先级的 UI 线程！
-    Arch::trigger_context_switch();
-
-    while (1) {} // 内核永远不该返回到这里
+    sched.start();
 }
 
 #endif // AURORA_MIBAND_KERNEL_HPP

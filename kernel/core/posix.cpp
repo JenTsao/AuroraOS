@@ -78,6 +78,15 @@ int close(int fd) {
 }
 
 ssize_t read(int fd, void* buf, size_t count) {
+    if (count > 0) {
+        TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+        if (!buf || (cur && cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) &&
+                     !auroraos::kernel::SyscallValidator::validate_user_ptr(buf, count, cur, true))) {
+            AUDIT_HOOK_READ(fd, -1);
+            errno = EFAULT;
+            return -1;
+        }
+    }
 #ifdef CONFIG_VFS
     int res = VfsManager::instance().read(fd, static_cast<char*>(buf), count);
     AUDIT_HOOK_READ(fd, res);
@@ -97,6 +106,15 @@ ssize_t read(int fd, void* buf, size_t count) {
 }
 
 ssize_t write(int fd, const void* buf, size_t count) {
+    if (count > 0) {
+        TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+        if (!buf || (cur && cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) &&
+                     !auroraos::kernel::SyscallValidator::validate_user_ptr(buf, count, cur, false))) {
+            AUDIT_HOOK_WRITE(fd, -1);
+            errno = EFAULT;
+            return -1;
+        }
+    }
 #ifdef CONFIG_VFS
     int res = VfsManager::instance().write(fd, static_cast<const char*>(buf), count);
     AUDIT_HOOK_WRITE(fd, res);
@@ -116,6 +134,14 @@ ssize_t write(int fd, const void* buf, size_t count) {
 }
 
 int ioctl(int fd, int request, void* arg) {
+    if (arg != nullptr) {
+        TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+        if (cur && cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) &&
+            !auroraos::kernel::SyscallValidator::validate_user_ptr(arg, 1u, cur, false)) {
+            errno = EFAULT;
+            return -1;
+        }
+    }
 #ifdef CONFIG_VFS
     int res = VfsManager::instance().ioctl(fd, request, arg);
     if (res < 0) {

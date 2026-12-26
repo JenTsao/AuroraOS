@@ -24,6 +24,9 @@ _start:
     // Set up exception vector table and synchronize instruction stream
     ldr     x0, =vector_table
     msr     vbar_el1, x0
+    // Enable FP/SIMD at EL1 and EL0 (CPACR_EL1.FPEN = 0b11, bits [21:20])
+    mov     x0, #(3 << 20)
+    msr     cpacr_el1, x0
     isb
 
     // Jump to kernel main

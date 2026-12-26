@@ -75,18 +75,25 @@ inline void wait_for_interrupt() {
 }
 
 // =====================================================================
-// 性能度量 — 软件周期计数器
-// M0+ 没有 DWT CYCCNT，使用 SysTick 中断递增的软件计数器。
-// 精度为 SysTick 周期（1ms @ 1000Hz），足以用于调度器度量。
+// 性能度量 — 基于 SysTick 的软件+硬件混合周期计数器
+// M0+ 无 DWT CYCCNT，利用 g_sw_cycle_count (1ms tick) + SysTick CVR
+// 合成真实 CPU 周期计数，与 get_cycles_per_us() 量纲完全一致。
 // =====================================================================
 
 inline uint32_t get_cycle() {
-    return g_sw_cycle_count;
+    constexpr uint32_t cycles_per_ms = BOARD_SYSCLK_FREQ / 1000U;
+    volatile uint32_t* syst_rvr = reinterpret_cast<volatile uint32_t*>(SYST_RVR_ADDR);
+    volatile uint32_t* syst_cvr = reinterpret_cast<volatile uint32_t*>(SYST_CVR_ADDR);
+    const uint32_t ticks = g_sw_cycle_count;
+    const uint32_t reload = *syst_rvr;
+    const uint32_t cvr = *syst_cvr;
+    const uint32_t elapsed = (reload >= cvr) ? (reload - cvr) : 0u;
+    return ticks * cycles_per_ms + elapsed;
 }
 
 inline uint32_t get_cycles_per_us() {
-    // 软件计数器以 tick 为单位，1 tick = 1ms = 1000us
-    return 1000U;
+    constexpr uint32_t mhz = BOARD_SYSCLK_FREQ / 1000000U;
+    return (mhz > 0u) ? mhz : 1u;
 }
 
 // =====================================================================
@@ -293,6 +300,10 @@ static constexpr uint32_t AP_PRIV_RO = 0b101;
 static constexpr uint32_t AP_ALL_RO = 0b110;
 
 inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
+    // ARMv6-M PMSAv6-SC 最小区域大小为 256 字节 (size_pow2 >= 8)，且不支持 SRD 子区域禁用位
+    if (r.size_pow2 < 8u || r.size_pow2 > 31u) {
+        return;
+    }
     volatile uint32_t* rnr = reinterpret_cast<volatile uint32_t*>(MPU_RNR);
     volatile uint32_t* rbar = reinterpret_cast<volatile uint32_t*>(MPU_RBAR);
     volatile uint32_t* rasr = reinterpret_cast<volatile uint32_t*>(MPU_RASR);
@@ -304,7 +315,7 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
 
     uint32_t rasr_val = (1u << 0);                                        // ENABLE
     rasr_val |= ((static_cast<uint32_t>(r.size_pow2 - 1u) & 0x1Fu) << 1); // SIZE
-    rasr_val |= (static_cast<uint32_t>(r.subregion_disable_mask) & 0xFFu) << 8; // SRD (Sub-Region Disable)
+    // 注意：ARMv6-M PMSAv6-SC 的 RASR[15:8] 为 RAZ/SBZP（无 SRD），不得写入 subregion_disable_mask
     rasr_val |= (r.ap & 0x7u) << 24;                                      // AP
     if (r.is_device) {
         rasr_val |= (1u << 16); // B=1, C=0 : Device
@@ -320,9 +331,8 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
 
 inline void mpu_enable() noexcept {
     volatile uint32_t* ctrl = reinterpret_cast<volatile uint32_t*>(MPU_CTRL);
-    volatile uint32_t* shcsr = reinterpret_cast<volatile uint32_t*>(0xE000ED24U);
+    // ARMv6-M 不存在 MemManage 独立异常（无 SHCSR.MEMFAULTENA 位），MPU 违规统一升级至 HardFault。
     *ctrl = (1u << 2) | (1u << 0); // PRIVDEFENA | ENABLE
-    *shcsr |= (1u << 16);          // MemFaultEna
     __asm__ volatile("dmb\n\t" : : : "memory");
 }
 

@@ -118,9 +118,10 @@ sync_invalid_el0_64:
     mov     sp, x0
     restore_context
     eret
-1:  // If not SVC, it's another sync exception
+1:  // If not SVC, it's another sync exception (may terminate faulting EL0 task and switch)
     mov     x0, sp
     bl      sync_handler_c
+    mov     sp, x0
     restore_context
     eret
 
@@ -139,10 +140,19 @@ sync_invalid_el1h:
 2:
     mov     x0, sp
     bl      sync_handler_c
+    mov     sp, x0
     restore_context
     eret
 
-// 5. User mode SError (Lower EL, AArch64)
+// 5. Kernel mode SError (Current EL, SPx)
+error_invalid_el1h:
+    save_context
+    mov     x0, sp
+    bl      error_handler_c
+    restore_context
+    eret
+
+// 6. User mode SError (Lower EL, AArch64)
 error_invalid_el0_64:
     save_context
     mov     x0, sp
@@ -157,7 +167,6 @@ handle_invalid fiq_invalid_el1t
 handle_invalid error_invalid_el1t
 
 handle_invalid fiq_invalid_el1h
-handle_invalid error_invalid_el1h
 
 handle_invalid fiq_invalid_el0_64
 

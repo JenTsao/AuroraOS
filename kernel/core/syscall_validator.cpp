@@ -220,5 +220,168 @@ bool SyscallValidator::validate_user_ptr(const void* ptr, size_t len,
     return false;
 }
 
+namespace {
+
+inline uintptr_t resolve_task_addr(const TaskControlBlock* task, uintptr_t va, bool* ok) noexcept {
+#if defined(ARCH_AARCH64)
+    if (task && task->memory.vasp != nullptr) {
+        uintptr_t pa = 0;
+        MapFlags flags = MapFlags::None;
+        if (!task->memory.vasp->translate(va, &pa, &flags)) {
+            *ok = false;
+            return 0;
+        }
+        *ok = true;
+        return pa;
+    }
+#else
+    (void)task;
+#endif
+    *ok = true;
+    return va;
+}
+
+} // namespace
+
+bool SyscallValidator::copy_from_user(void* kernel_dst, const void* user_src, size_t len,
+                                      const TaskControlBlock* task) noexcept {
+    if (len == 0) {
+        return user_src != nullptr;
+    }
+    if (!kernel_dst || !validate_user_ptr(user_src, len, task, false)) {
+        return false;
+    }
+    uint8_t* dst = static_cast<uint8_t*>(kernel_dst);
+    uintptr_t src_va = reinterpret_cast<uintptr_t>(user_src);
+    size_t remaining = len;
+    while (remaining > 0) {
+        bool ok = false;
+        const uintptr_t src_addr = resolve_task_addr(task, src_va, &ok);
+        if (!ok) {
+            return false;
+        }
+        size_t chunk = remaining;
+#if defined(ARCH_AARCH64)
+        if (task && task->memory.vasp != nullptr) {
+            const size_t page_rem = MMU_PAGE_SIZE - (src_va & (MMU_PAGE_SIZE - 1u));
+            if (chunk > page_rem) {
+                chunk = page_rem;
+            }
+        }
+#endif
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(src_addr);
+        for (size_t i = 0; i < chunk; ++i) {
+            dst[i] = src[i];
+        }
+        dst += chunk;
+        src_va += chunk;
+        remaining -= chunk;
+    }
+    return true;
+}
+
+bool SyscallValidator::copy_to_user(void* user_dst, const void* kernel_src, size_t len,
+                                    const TaskControlBlock* task) noexcept {
+    if (len == 0) {
+        return user_dst != nullptr;
+    }
+    if (!kernel_src || !validate_user_ptr(user_dst, len, task, true)) {
+        return false;
+    }
+    const uint8_t* src = static_cast<const uint8_t*>(kernel_src);
+    uintptr_t dst_va = reinterpret_cast<uintptr_t>(user_dst);
+    size_t remaining = len;
+    while (remaining > 0) {
+        bool ok = false;
+        const uintptr_t dst_addr = resolve_task_addr(task, dst_va, &ok);
+        if (!ok) {
+            return false;
+        }
+        size_t chunk = remaining;
+#if defined(ARCH_AARCH64)
+        if (task && task->memory.vasp != nullptr) {
+            const size_t page_rem = MMU_PAGE_SIZE - (dst_va & (MMU_PAGE_SIZE - 1u));
+            if (chunk > page_rem) {
+                chunk = page_rem;
+            }
+        }
+#endif
+        uint8_t* dst = reinterpret_cast<uint8_t*>(dst_addr);
+        for (size_t i = 0; i < chunk; ++i) {
+            dst[i] = src[i];
+        }
+        src += chunk;
+        dst_va += chunk;
+        remaining -= chunk;
+    }
+    return true;
+}
+
+bool SyscallValidator::copy_str_from_user(char* kernel_dst, size_t max_len, const char* user_src,
+                                          const TaskControlBlock* task) noexcept {
+    if (!kernel_dst || !user_src || max_len == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < max_len; ++i) {
+        char ch = '\0';
+        if (!copy_from_user(&ch, user_src + i, 1u, task)) {
+            kernel_dst[0] = '\0';
+            return false;
+        }
+        kernel_dst[i] = ch;
+        if (ch == '\0') {
+            return true;
+        }
+    }
+    kernel_dst[max_len - 1u] = '\0';
+    return false;
+}
+
+bool SyscallValidator::copy_between_tasks(const TaskControlBlock* dst_task, void* dst_ptr,
+                                          const TaskControlBlock* src_task, const void* src_ptr, size_t len) noexcept {
+    if (len == 0) {
+        return true;
+    }
+    if (!dst_ptr || !src_ptr) {
+        return false;
+    }
+    uintptr_t dst_va = reinterpret_cast<uintptr_t>(dst_ptr);
+    uintptr_t src_va = reinterpret_cast<uintptr_t>(src_ptr);
+    size_t remaining = len;
+    while (remaining > 0) {
+        bool src_ok = false;
+        bool dst_ok = false;
+        const uintptr_t src_addr = resolve_task_addr(src_task, src_va, &src_ok);
+        const uintptr_t dst_addr = resolve_task_addr(dst_task, dst_va, &dst_ok);
+        if (!src_ok || !dst_ok) {
+            return false;
+        }
+        size_t chunk = remaining;
+#if defined(ARCH_AARCH64)
+        if (src_task && src_task->memory.vasp != nullptr) {
+            const size_t r = MMU_PAGE_SIZE - (src_va & (MMU_PAGE_SIZE - 1u));
+            if (chunk > r) {
+                chunk = r;
+            }
+        }
+        if (dst_task && dst_task->memory.vasp != nullptr) {
+            const size_t r = MMU_PAGE_SIZE - (dst_va & (MMU_PAGE_SIZE - 1u));
+            if (chunk > r) {
+                chunk = r;
+            }
+        }
+#endif
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(src_addr);
+        uint8_t* dst = reinterpret_cast<uint8_t*>(dst_addr);
+        for (size_t i = 0; i < chunk; ++i) {
+            dst[i] = src[i];
+        }
+        src_va += chunk;
+        dst_va += chunk;
+        remaining -= chunk;
+    }
+    return true;
+}
+
 } // namespace kernel
 } // namespace auroraos

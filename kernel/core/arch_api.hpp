@@ -2,6 +2,7 @@
 #define ARCH_API_HPP
 
 #include <stdint.h>
+#include <stddef.h>
 
 // =====================================================================
 // HAL 架构无关接口契约
@@ -133,5 +134,19 @@ inline int32_t find_lowest_bit(uint32_t bitmask) noexcept {
 
 // 拉入当前架构的内联实现 (arch/arm/cortex-m/cm4/arch_impl.hpp 等)
 #include "arch_impl.hpp"
+
+#ifndef ARCH_HAS_CACHE_OPS
+namespace Arch {
+// 无片上可维护 L1 Cache 的架构（CM0+/CM3/CM4/CM4F/RV32/Host）默认提供空操作，
+// 保持 DMA 与动态代码加载路径的跨架构统一调用契约。
+inline void dcache_clean(const void* /*addr*/, size_t /*len*/) noexcept {}
+
+inline void dcache_invalidate(void* /*addr*/, size_t /*len*/) noexcept {}
+
+inline void dcache_clean_invalidate(void* /*addr*/, size_t /*len*/) noexcept {}
+
+inline void icache_invalidate() noexcept {}
+} // namespace Arch
+#endif
 
 #endif // ARCH_API_HPP

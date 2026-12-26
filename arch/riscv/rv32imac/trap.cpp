@@ -1,10 +1,27 @@
 #include "../../../boot/interrupts.hpp"
 #include "../../../kernel/task/task.hpp"
 #include "../../../kernel/core/arch_api.hpp"
+#include "../../../kernel/mm/mpu.hpp"
 
 extern "C" {
 extern TaskControlBlock* volatile g_current_tcb_ptr;
 extern TaskControlBlock* volatile g_next_tcb_ptr;
+
+static void rv32_apply_next_task_protection(TaskControlBlock* next) {
+    if (!next) {
+        return;
+    }
+    // 同步恢复帧的 mstatus.MPP (bits [12:11]) 以匹配任务特权级：User -> U-mode (0), Kernel -> M-mode (3)
+    if (next->stack_ptr) {
+        uint32_t* next_frame = static_cast<uint32_t*>(next->stack_ptr);
+        const uint32_t mpp = (next->privilege == static_cast<uint32_t>(TaskPrivilege::User)) ? 0x0000u : 0x1800u;
+        next_frame[32] = (next_frame[32] & ~0x1800u) | mpp;
+    }
+    // 切换当前任务的 PMP 用户栈沙盒区域
+    if (next->memory.size_pow2 > 0) {
+        MPU::instance().update_user_sandbox_verified(next->memory.mpu_sandbox);
+    }
+}
 
 uint32_t* trap_handler_c(uint32_t* sp) {
     // Read mcause
@@ -38,9 +55,10 @@ uint32_t* trap_handler_c(uint32_t* sp) {
             *reinterpret_cast<volatile uint32_t*>(Arch::CLINT_MSIP) = 0;
 
             // SysTick_Handler or yielding tasks set g_next_tcb_ptr.
-            // We just need to update g_current_tcb_ptr.
+            // Update g_current_tcb_ptr, mstatus.MPP, and per-task PMP sandbox.
             if (g_next_tcb_ptr) {
                 g_current_tcb_ptr = g_next_tcb_ptr;
+                rv32_apply_next_task_protection(g_current_tcb_ptr);
             }
         }
     } else {
@@ -69,18 +87,12 @@ uint32_t* trap_handler_c(uint32_t* sp) {
             // 把系统调用返回值写回保存的 a0。此前 frame 是局部副本，所有 SVC 的
             // 返回值都随 trap_handler_c 的栈帧销毁而丢失，用户态永远读不到结果。
             sp[9] = frame.arg0;
-
-            // If the syscall was a yield or block, it may have requested a context switch.
-            // It will set CLINT_MSIP in trigger_context_switch().
-            // However, on ARM, returning from SVC allows PendSV to execute immediately.
-            // On RISC-V, MSIP is an interrupt, so it will trigger as soon as we mret
-            // if MIE=1. That matches behavior!
         } else {
             // Other faults
             extern void uart_puts(const char*);
-            uart_puts("\r\n[Fatal] RISC-V CPU Exception / Fault Detected!\r\n");
+            uint32_t mtval = 0;
+            __asm__ volatile("csrr %0, mtval" : "=r"(mtval));
 
-            // Print cause and mepc (simple hex print since aurora_dbg_print_hex might not be available here directly)
             auto print_hex = [](uint32_t val) {
                 char buf[11];
                 buf[0] = '0';
@@ -93,13 +105,31 @@ uint32_t* trap_handler_c(uint32_t* sp) {
                 uart_puts(buf);
             };
 
-            uart_puts("mcause: ");
+            uart_puts("\r\n[Fault] RISC-V Exception mcause=");
             print_hex(mcause);
-            uart_puts("\r\n");
-            uart_puts("mepc:   ");
+            uart_puts(" mepc=");
             print_hex(sp[31]);
+            uart_puts(" mtval=");
+            print_hex(mtval);
+            uart_puts(" mstatus=");
+            print_hex(sp[32]);
             uart_puts("\r\n");
 
+            // 若异常源自 U-mode 用户态，隔离终止违规任务并切换至下一就绪任务
+            const bool from_umode = ((sp[32] & 0x1800u) == 0u);
+            if (from_umode && g_current_tcb_ptr) {
+                TaskControlBlock* offending = g_current_tcb_ptr;
+                Scheduler::instance().terminate_task(offending->scheduler.id);
+                Scheduler::instance().schedule();
+                if (g_next_tcb_ptr && g_next_tcb_ptr != offending) {
+                    *reinterpret_cast<volatile uint32_t*>(Arch::CLINT_MSIP) = 0;
+                    g_current_tcb_ptr = g_next_tcb_ptr;
+                    rv32_apply_next_task_protection(g_current_tcb_ptr);
+                    return static_cast<uint32_t*>(g_current_tcb_ptr->stack_ptr);
+                }
+            }
+
+            uart_puts("[Fatal] Unrecoverable RISC-V Kernel Fault\r\n");
             while (1) {}
         }
     }

@@ -5,6 +5,7 @@
 // =============================================================================
 #include "ipc.hpp"
 #include "mutex.hpp"
+#include "syscall_validator.hpp"
 #include "../task/task.hpp"
 
 namespace auroraos {
@@ -96,8 +97,12 @@ IpcStatus Endpoint::call(TaskControlBlock* sender, void* msg, uint32_t len,
     sender->ipc.badge = badge;
 
     if (len >= sizeof(auroraos::kernel::IpcRawMessage) && msg) {
-        const auto* hdr = static_cast<const auroraos::kernel::IpcRawMessage*>(msg);
-        sender->ipc.msg_type = static_cast<uint32_t>(hdr->msg_type);
+        auroraos::kernel::IpcRawMessage hdr{};
+        if (SyscallValidator::copy_between_tasks(nullptr, &hdr, sender, msg, sizeof(hdr))) {
+            sender->ipc.msg_type = static_cast<uint32_t>(hdr.msg_type);
+        } else {
+            sender->ipc.msg_type = 0;
+        }
     } else {
         sender->ipc.msg_type = 0;
     }
@@ -111,10 +116,7 @@ IpcStatus Endpoint::call(TaskControlBlock* sender, void* msg, uint32_t len,
 
         bool did_copy = (copy_len > 0 && msg && receiver->ipc.msg_buf);
         if (did_copy) {
-            char* src = static_cast<char*>(msg);
-            char* dst = static_cast<char*>(receiver->ipc.msg_buf);
-            for (uint32_t i = 0; i < copy_len; ++i)
-                dst[i] = src[i];
+            did_copy = SyscallValidator::copy_between_tasks(receiver, receiver->ipc.msg_buf, sender, msg, copy_len);
         }
 
         receiver->ipc.msg_len = did_copy ? copy_len : 0;
@@ -206,10 +208,7 @@ IpcStatus Endpoint::receive(TaskControlBlock* receiver, void* msg_buf, uint32_t 
 
         bool did_copy = (copy_len > 0 && sender->ipc.msg_buf && msg_buf);
         if (did_copy) {
-            char* src = static_cast<char*>(sender->ipc.msg_buf);
-            char* dst = static_cast<char*>(msg_buf);
-            for (uint32_t i = 0; i < copy_len; ++i)
-                dst[i] = src[i];
+            did_copy = SyscallValidator::copy_between_tasks(receiver, msg_buf, sender, sender->ipc.msg_buf, copy_len);
         }
 
         receiver->ipc.msg_len = did_copy ? copy_len : 0;
@@ -283,10 +282,8 @@ IpcStatus Endpoint::reply(TaskControlBlock* receiver, uint32_t sender_id, void* 
 
         bool did_copy = (copy_len > 0 && reply_msg && sender.ipc.reply_buf);
         if (did_copy) {
-            char* src = static_cast<char*>(reply_msg);
-            char* dst = static_cast<char*>(sender.ipc.reply_buf);
-            for (uint32_t i = 0; i < copy_len; ++i)
-                dst[i] = src[i];
+            did_copy =
+                SyscallValidator::copy_between_tasks(&sender, sender.ipc.reply_buf, receiver, reply_msg, copy_len);
         }
 
         sender.ipc.msg_len = did_copy ? copy_len : 0;

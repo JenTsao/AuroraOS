@@ -146,7 +146,8 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
 
 [[noreturn]] inline void start_first_task(uint32_t* stack_ptr, void (*entry_point)(), uint32_t privilege = 0) {
     (void)entry_point;
-    (void)privilege;
+    // 根据任务特权级设置初始 mstatus.MPP (bits [12:11]): User -> U-mode (0), Kernel -> M-mode (3)
+    stack_ptr[32] = ((privilege & 1u) != 0u) ? 0x0080u : 0x1880u;
     __asm__ volatile("mv sp, %0 \n\t"
                      // Load mepc and mstatus
                      "lw t0, 124(sp) \n\t"
@@ -313,24 +314,24 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
     }
 
     // 构造 pmpcfg 字节：
-    // 将高层语义 AP 常量（0=NONE, 1=PRIV_RW, 3=ALL_RW, 5=PRIV_RO, 6=ALL_RO）
-    // 正确翻译为 RISC-V PMP [X|W|R]，绝不产生非法的 (R=0, W=1) 保留编码；
-    // size_pow2 < 3 使用 A=2 (NA4)，>= 3 使用 A=3 (NAPOT)。
+    // RISC-V Privileged Spec §3.7：非锁定 (L=0) PMP 条目仅约束 S/U-mode，M-mode 天然绕过检查。
+    // 因此 AP_PRIV_RW / AP_PRIV_RO 必须编码为 rwx = 0（禁止 U-mode 访问，保留 M-mode 完整访问），
+    // 绝不可映射成 U-mode RWX；AP_ALL_RW -> R|W|X，AP_ALL_RO -> R|X（再按 execute_never 清 X）。
     uint8_t rwx = 0;
     switch (r.ap & 0x7u) {
     case 0b000: // AP_NO_ACCESS
+    case 0b001: // AP_PRIV_RW (M-mode bypasses unlocked PMP; deny U-mode)
+    case 0b101: // AP_PRIV_RO (M-mode bypasses unlocked PMP; deny U-mode)
         rwx = 0u;
         break;
-    case 0b001:       // AP_PRIV_RW
     case 0b011:       // AP_ALL_RW
         rwx = 0b111u; // R|W|X (X cleared below if execute_never)
         break;
-    case 0b101:       // AP_PRIV_RO
     case 0b110:       // AP_ALL_RO
         rwx = 0b101u; // R|X
         break;
     default:
-        rwx = 0b001u; // 保守降级为只读
+        rwx = 0u; // 保守拒绝未识别编码
         break;
     }
     if (r.execute_never)

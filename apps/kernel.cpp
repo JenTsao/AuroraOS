@@ -37,8 +37,13 @@
 #include "../vfs/photon_cache.hpp"
 #include "../vfs/littlefs_vnode.hpp"
 #include "mpu.hpp"
+#include "mmu.hpp"
 #include "page_allocator.hpp"
 #include "../arch/arm/cortex-a/mmu/mmu_manager.hpp"
+#if defined(ARCH_AARCH64)
+#include "board.h"
+#include "../arch/arm/cortex-a/gic/gic.hpp"
+#endif
 #ifdef CONFIG_NETWORKING
 #include "net_app.hpp"
 #endif
@@ -756,22 +761,34 @@ extern "C" void kernel_main(void) {
     // 激活 内存保护单元 (MPU / MMU + VAS) 空间隔离
     // ==========================================
 #if defined(ARCH_AARCH64)
-    // 1. Initialize PageAllocator pool for dynamic page tables and user frames
+    // 1. 初始化 GICv2 中断控制器并使能通用定时器 (PPI 30) 与 PL011 UART (SPI 33)
+    auroraos::kernel::gic::GicV2::init(BOARD_GIC_DIST_BASE, BOARD_GIC_CPU_BASE);
+    auroraos::kernel::gic::GicV2::enable_interrupt(30u);
+    auroraos::kernel::gic::GicV2::enable_interrupt(33u);
+
+    // 2. 通过统一 Mmu 单例初始化 PageAllocator、内核常驻 VAS 并激活硬件 MMU
     alignas(4096) static uint8_t s_kernel_page_pool[4 * 1024 * 1024]; // 4MB physical page allocator pool
-    auroraos::kernel::PageAllocator::instance().init(s_kernel_page_pool, sizeof(s_kernel_page_pool));
-
-    // 2. Build kernel identity virtual address space
-    static auroraos::kernel::mmu::AArch64MmuManager s_kernel_mmu;
-    s_kernel_mmu.map_kernel_regions();
-
-    // 3. Activate hardware MMU & Virtual Address Space
-    auroraos::kernel::mmu::AArch64MmuManager::init_mmu_hardware();
-    auroraos::kernel::mmu::AArch64MmuManager::set_ttbr0(s_kernel_mmu.get_pgdir_base());
-    auroraos::kernel::mmu::AArch64MmuManager::enable_mmu();
-    sys_print("[Security] AArch64 MMU Virtual Address Space (VAS) Activated with 4-level paging.\r\n");
+    if (auroraos::kernel::Mmu::instance().init(s_kernel_page_pool, sizeof(s_kernel_page_pool))) {
+        sys_print("[Security] AArch64 GICv2 & MMU Virtual Address Space (VAS) Activated.\r\n");
+    } else {
+        sys_print("[Security] ERROR: AArch64 MMU initialization failed!\r\n");
+    }
+#elif defined(ARCH_RISCV32)
+    // RISC-V QEMU virt 物理内存位于 0x80000000 (128MB)，为内核配置 M-mode 专有保护，
+    // U-mode 私有栈区由 trap.cpp 在任务切换时通过 PMP 槽位 7 动态更新。
+    MPU::instance().disable();
+    MPU::instance().configure_region(0, 0x80000000U, 27, MPU::AP_PRIV_RW, false);
+    MPU::instance().enable();
+    sys_print("[Security] RISC-V PMP Protection Activated (0x80000000, 128MB).\r\n");
 #else
     MPU::instance().disable();
-#ifndef CONFIG_BOARD_LM3S6965_QB
+#if defined(CONFIG_BOARD_QEMU_MPS2_AN500)
+    // MPS2-AN500: 4MB ZBT SSRAM1 Code (0x00000000, 2^22) + 4MB ZBT SSRAM2/3 Data (0x20000000, 2^22)
+    MPU::instance().configure_region(0, 0x00000000U, 22, MPU::AP_ALL_RO, false);
+    MPU::instance().configure_region(1, 0x20000000U, 22, MPU::AP_PRIV_RW, true);
+    MPU::instance().enable();
+    sys_print("[Security] Cortex-M7 MPU Activated (4MB Code / 4MB SRAM).\r\n");
+#elif !defined(CONFIG_BOARD_LM3S6965_QB)
     MPU::instance().configure_region(0, 0x00000000, 18, MPU::AP_ALL_RO, false);
     MPU::instance().configure_region(1, 0x20000000, 16, MPU::AP_PRIV_RW, true);
     MPU::instance().enable();

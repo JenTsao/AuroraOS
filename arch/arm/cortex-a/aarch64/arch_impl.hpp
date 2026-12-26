@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+extern "C" volatile uint32_t g_aarch64_in_exception;
+
 namespace Arch {
 
 inline void disable_interrupts() {
@@ -132,7 +134,17 @@ inline uint32_t stop_wakeup_timer() {
 
 inline void trigger_context_switch() {
 #if defined(__aarch64__) || defined(ARCH_AARCH64)
-    __asm__ volatile("svc #0" : : : "memory");
+    // IRQ/SVC 异常处理期间禁止嵌套触发 svc #0（会覆写正在保存的帧并卡死 GIC EOI）：
+    // irq_handler_c / svc_handler_c 返回前已检查 g_next_tcb_ptr 完成上下文与 TTBR0 切换。
+    if (g_aarch64_in_exception != 0u) {
+        return;
+    }
+    // 线程态主动切换显式设置 x8 = SYS_YIELD (0x02)，避免误触发陈旧寄存器中的随机系统调用号。
+    __asm__ volatile("mov x8, #2 \n\t"
+                     "svc #0 \n\t"
+                     :
+                     :
+                     : "x8", "memory");
 #endif
 }
 
@@ -177,8 +189,10 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
 
 [[noreturn]] inline void start_first_task(uint32_t* stack_ptr, void (*entry_point)(), uint32_t privilege = 0) {
     (void)entry_point;
-    (void)privilege;
 #if defined(__aarch64__) || defined(ARCH_AARCH64)
+    // 根据任务特权级设置初始 SPSR_EL1：User -> EL0t (0x0), Kernel -> EL1h (0x5)
+    uint64_t* frame = reinterpret_cast<uint64_t*>(stack_ptr);
+    frame[32] = ((privilege & 1u) != 0u) ? 0x00000000ULL : 0x00000005ULL;
     __asm__ volatile("mov sp, %0 \n\t"
                      "ldp x23, x24, [sp, #256] \n\t"
                      "msr spsr_el1, x23 \n\t"

@@ -655,6 +655,14 @@ public:
                     tcb->security.sig_actions[sig].sa_handler = nullptr;
                 }
 
+                // 纵深防御（P0）：dispatch_signals 运行在特权/Handler 上下文，
+                // 绝不允许直接以特权态调用 User 任务的任意函数指针。
+                if (tcb->privilege == static_cast<uint32_t>(TaskPrivilege::User)) {
+                    tcb->security.sig_actions[sig].sa_handler = nullptr;
+                    tcb->security.signal_mask = old_mask;
+                    continue;
+                }
+
                 // 调用 handler 时开中断，执行完毕后恢复中断
                 Arch::irq_restore(guard.saved_flags_);
                 action.sa_handler(sig);
@@ -849,9 +857,14 @@ public:
                 tasks[next_task].scheduler.last_dispatched_cycle = now_cycle;
                 total_switches_++;
                 g_next_tcb_ptr = &tasks[next_task];
+#if !defined(ARCH_AARCH64)
+                // AArch64 在 irq_handler_c/svc_handler_c 切换帧返回前统一调用
+                // Mmu::instance().switch_vas(g_current_tcb_ptr)，避免在保存旧任务
+                // 上下文前过早改写 TTBR0_EL1。
                 if (tasks[next_task].memory.pgdir_base != 0) {
                     Arch::switch_address_space(tasks[next_task].memory.pgdir_base);
                 }
+#endif
                 Arch::trigger_context_switch();
             } else {
                 // 若此前已悬挂 PendSV 指向其他任务（但本轮重新裁定继续运行当前任务），
