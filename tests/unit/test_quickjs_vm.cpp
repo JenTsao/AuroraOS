@@ -341,3 +341,62 @@ TEST_F(QuickJsVmTest, OomPropertyChurnStressIsRecoverable) {
     engine.reset_script_fault();
     EXPECT_TRUE(engine.load_app("var ping_after_churn = 40 + 2;"));
 }
+
+TEST_F(QuickJsVmTest, LeanIntrinsicProfileReducesRamAndKeepsCoreBuiltins) {
+    // P1-1 (KI-016)：精简穿戴内建档位必须显著减少 VM 初始化 RAM，
+    // 同时保留 JSON / RegExp / Date / MapSet 等核心能力，并支持切回 FULL。
+    size_t full_used = 0;
+    {
+        JsMiniProgramEngine<131072> full_engine;
+        full_engine.set_intrinsic_profile(JsIntrinsicProfile::FULL);
+        ASSERT_TRUE(full_engine.init());
+        full_used = full_engine.get_used_memory();
+        EXPECT_TRUE(full_engine.load_app(
+            "if (typeof Promise === 'undefined' || typeof BigInt === 'undefined') { throw new Error('FULL incomplete'); }"));
+    }
+
+    JsMiniProgramEngine<131072> lean_engine;
+    lean_engine.set_intrinsic_profile(JsIntrinsicProfile::WEARABLE_LEAN);
+    ASSERT_TRUE(lean_engine.init());
+    const size_t lean_used = lean_engine.get_used_memory();
+    EXPECT_LT(lean_used + 12000u, full_used);
+
+    const char* lean_script = R"(
+        var m = new Map();
+        m.set("k", 7);
+        var s = new Set([1, 2, 3]);
+        var okRe = /hello/.test("say hello");
+        var okJson = JSON.stringify({a: 1}) === '{"a":1}';
+        var d = new Date(0);
+        if (!okRe || !okJson || m.get("k") !== 7 || !s.has(3) || d.getTime() !== 0) {
+            throw new Error("lean core builtin broken");
+        }
+        if (typeof BigInt !== "undefined") {
+            throw new Error("BigInt should not be installed in lean profile");
+        }
+    )";
+    EXPECT_TRUE(lean_engine.load_app(lean_script));
+
+    // 重新以 FULL 初始化后重型内建恢复可用
+    lean_engine.set_intrinsic_profile(JsIntrinsicProfile::FULL);
+    ASSERT_TRUE(lean_engine.init());
+    EXPECT_TRUE(lean_engine.load_app("if (typeof BigInt === 'undefined') { throw new Error('no BigInt'); }"));
+}
+
+TEST_F(QuickJsVmTest, ConfigurableMaxStackSizeContainsDeepRecursion) {
+    // P1-2 (KI-016)：收紧 C 栈预算后，无限递归必须由 QuickJS 以可捕获异常终止，
+    // 绝不能撑破宿主物理栈，且单次栈溢出不应直接触发熔断。
+    JsMiniProgramEngine<131072> engine;
+    ASSERT_TRUE(engine.init());
+    EXPECT_EQ(engine.get_max_stack_size(), 32768u); // host 默认兼容值
+
+    // 16KB 在 host x86-64 下足够容纳 JS_Eval 解析调用链 + 正常执行，
+    // 而无限递归会迅速触顶被拦截（生产 4KB 任务栈配置见 Kconfig）。
+    engine.set_max_stack_size(16384u);
+    EXPECT_EQ(engine.get_max_stack_size(), 16384u);
+    EXPECT_TRUE(engine.load_app("var normal_under_cap = 2 + 2;"));
+
+    EXPECT_FALSE(engine.load_app("function rec(n) { return 1 + rec(n + 1); } rec(0);"));
+    EXPECT_FALSE(engine.is_script_faulted());
+    EXPECT_TRUE(engine.load_app("var stack_recovered = 6 * 7;"));
+}

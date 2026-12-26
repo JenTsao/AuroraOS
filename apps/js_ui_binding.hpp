@@ -57,6 +57,26 @@ struct JsViewUserData {
     JsViewKind kind;
 };
 
+// KI-016 / P1-3：全局 operator new 在内核堆 OOM 时直接关中断 PANIC。
+// JS 控件走 C++ new 会消耗 miband8 仅 16KB 的 KernelHeap（绕过 JsHeap 隔离池），
+// 因此在每次 new 之前预检余量：除对象本身外必须仍保留 2KB 安全水位给内核其他
+// 子系统（TCB、IPC、定时器等）。余量不足时主动抛 JS OOM 异常并返回 nullptr，
+// 由调用方走正常异常/熔断流程，绝不把内核堆压到 PANIC 点。
+inline constexpr size_t kKernelHeapSafetyReserve = 2048u;
+
+inline bool kernel_heap_has_headroom(size_t object_bytes) noexcept {
+    const size_t free_bytes = KernelHeap::instance().get_free_memory();
+    return free_bytes >= object_bytes + kKernelHeapSafetyReserve;
+}
+
+template <typename T, typename... Args> T* new_checked(JSContext* ctx, Args&&... args) noexcept {
+    if (!kernel_heap_has_headroom(sizeof(T))) {
+        JS_ThrowOutOfMemory(ctx);
+        return nullptr;
+    }
+    return new T(static_cast<Args&&>(args)...);
+}
+
 // 宿主执行控制接口：由 JsMiniProgramEngine 实现并挂在 JS_SetContextOpaque(ctx)，
 // 使 UI 异步事件回调（点击/滑动/开关）同样受指令预算与连续异常熔断器保护。
 class IJsExecutionHost {
@@ -248,7 +268,13 @@ inline void js_slider_on_changed(UI::SliderView* /*slider*/, int32_t value, void
 }
 
 inline JsCallbackCtx* create_callback_ctx(JSContext* ctx, UI::View* view, JSValueConst fn_val) {
+    if (!kernel_heap_has_headroom(sizeof(JsCallbackCtx))) {
+        return nullptr;
+    }
     auto* c = new JsCallbackCtx{ctx, JS_GetRuntime(ctx), view, JS_DupValue(ctx, fn_val), nullptr, nullptr};
+    if (!c) {
+        return nullptr;
+    }
     link_callback_ctx(c);
     return c;
 }
@@ -361,8 +387,8 @@ inline JSValue js_view_group_new(JSContext* ctx, JSValueConst /*this_val*/, int 
     if (w < 0 || h < 0) {
         return JS_ThrowRangeError(ctx, "ViewGroup dimensions must be non-negative");
     }
-    auto* vg = new UI::ViewGroup(static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
-                                 static_cast<uint16_t>(h));
+    auto* vg = new_checked<UI::ViewGroup>(ctx, static_cast<int16_t>(x), static_cast<int16_t>(y),
+                                          static_cast<uint16_t>(w), static_cast<uint16_t>(h));
     return wrap_view(ctx, vg, JsViewKind::VIEW_GROUP);
 }
 
@@ -396,8 +422,9 @@ inline JSValue js_text_view_new(JSContext* ctx, JSValueConst /*this_val*/, int a
     } else if (align == 2) {
         text_align = UI::TextAlign::RIGHT;
     }
-    auto* tv = new JsTextView(static_cast<int16_t>(x), static_cast<int16_t>(y), text, static_cast<ColorRGB565>(fg),
-                              static_cast<ColorRGB565>(bg), static_cast<uint8_t>(scale), text_align);
+    auto* tv = new_checked<JsTextView>(ctx, static_cast<int16_t>(x), static_cast<int16_t>(y), text,
+                                       static_cast<ColorRGB565>(fg), static_cast<ColorRGB565>(bg),
+                                       static_cast<uint8_t>(scale), text_align);
     JS_FreeCString(ctx, text);
     return wrap_view(ctx, tv, JsViewKind::TEXT_VIEW);
 }
@@ -419,8 +446,9 @@ inline JSValue js_arc_progress_new(JSContext* ctx, JSValueConst /*this_val*/, in
     } else if (val > 100) {
         val = 100;
     }
-    auto* arc = new UI::ArcProgress(static_cast<int16_t>(cx), static_cast<int16_t>(cy), static_cast<uint16_t>(r),
-                                    static_cast<uint8_t>(val), static_cast<ColorRGB565>(color));
+    auto* arc =
+        new_checked<UI::ArcProgress>(ctx, static_cast<int16_t>(cx), static_cast<int16_t>(cy), static_cast<uint16_t>(r),
+                                     static_cast<uint8_t>(val), static_cast<ColorRGB565>(color));
     return wrap_view(ctx, arc, JsViewKind::ARC_PROGRESS);
 }
 
@@ -439,9 +467,9 @@ inline JSValue js_button_new(JSContext* ctx, JSValueConst /*this_val*/, int argc
     if (w < 0 || h < 0 || radius < 0) {
         return JS_ThrowRangeError(ctx, "Button dimensions and radius must be non-negative");
     }
-    auto* btn = new UI::Button(static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
-                               static_cast<uint16_t>(h), static_cast<ColorRGB565>(bg),
-                               static_cast<ColorRGB565>(pressed), static_cast<uint16_t>(radius));
+    auto* btn = new_checked<UI::Button>(ctx, static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
+                                        static_cast<uint16_t>(h), static_cast<ColorRGB565>(bg),
+                                        static_cast<ColorRGB565>(pressed), static_cast<uint16_t>(radius));
     return wrap_view(ctx, btn, JsViewKind::BUTTON);
 }
 
@@ -478,9 +506,10 @@ inline JSValue js_progress_bar_new(JSContext* ctx, JSValueConst /*this_val*/, in
     if (w < 0 || h < 0 || radius < 0) {
         return JS_ThrowRangeError(ctx, "ProgressBar dimensions and radius must be non-negative");
     }
-    auto* bar = new UI::ProgressBar(static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
-                                    static_cast<uint16_t>(h), min_v, max_v, cur_v, static_cast<ColorRGB565>(bg),
-                                    static_cast<ColorRGB565>(fill), static_cast<uint16_t>(radius));
+    auto* bar =
+        new_checked<UI::ProgressBar>(ctx, static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
+                                     static_cast<uint16_t>(h), min_v, max_v, cur_v, static_cast<ColorRGB565>(bg),
+                                     static_cast<ColorRGB565>(fill), static_cast<uint16_t>(radius));
     return wrap_view(ctx, bar, JsViewKind::PROGRESS_BAR);
 }
 
@@ -520,9 +549,10 @@ inline JSValue js_switch_view_new(JSContext* ctx, JSValueConst /*this_val*/, int
     if (w < 0 || h < 0) {
         return JS_ThrowRangeError(ctx, "SwitchView dimensions must be non-negative");
     }
-    auto* sw = new UI::SwitchView(static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
-                                  static_cast<uint16_t>(h), checked, static_cast<ColorRGB565>(on_color),
-                                  static_cast<ColorRGB565>(off_color), static_cast<ColorRGB565>(thumb_color));
+    auto* sw =
+        new_checked<UI::SwitchView>(ctx, static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
+                                    static_cast<uint16_t>(h), checked, static_cast<ColorRGB565>(on_color),
+                                    static_cast<ColorRGB565>(off_color), static_cast<ColorRGB565>(thumb_color));
     return wrap_view(ctx, sw, JsViewKind::SWITCH_VIEW);
 }
 
@@ -560,9 +590,10 @@ inline JSValue js_slider_view_new(JSContext* ctx, JSValueConst /*this_val*/, int
     if (w < 0 || h < 0) {
         return JS_ThrowRangeError(ctx, "SliderView dimensions must be non-negative");
     }
-    auto* slider = new UI::SliderView(static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
-                                      static_cast<uint16_t>(h), min_v, max_v, cur_v, static_cast<ColorRGB565>(track),
-                                      static_cast<ColorRGB565>(fill), static_cast<ColorRGB565>(thumb));
+    auto* slider =
+        new_checked<UI::SliderView>(ctx, static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
+                                    static_cast<uint16_t>(h), min_v, max_v, cur_v, static_cast<ColorRGB565>(track),
+                                    static_cast<ColorRGB565>(fill), static_cast<ColorRGB565>(thumb));
     return wrap_view(ctx, slider, JsViewKind::SLIDER_VIEW);
 }
 
@@ -578,8 +609,8 @@ inline JSValue js_scroll_view_new(JSContext* ctx, JSValueConst /*this_val*/, int
     if (w < 0 || h < 0) {
         return JS_ThrowRangeError(ctx, "ScrollView dimensions must be non-negative");
     }
-    auto* sv = new UI::ScrollView(static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(w),
-                                  static_cast<uint16_t>(h));
+    auto* sv = new_checked<UI::ScrollView>(ctx, static_cast<int16_t>(x), static_cast<int16_t>(y),
+                                           static_cast<uint16_t>(w), static_cast<uint16_t>(h));
     return wrap_view(ctx, sv, JsViewKind::SCROLL_VIEW);
 }
 
@@ -910,6 +941,9 @@ inline JSValue js_switch_set_on_checked_changed(JSContext* ctx, JSValueConst thi
         return JS_ThrowTypeError(ctx, "Expected function");
     }
     JsCallbackCtx* cb_ctx = create_callback_ctx(ctx, ud->view, argv[0]);
+    if (!cb_ctx) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
     static_cast<UI::SwitchView*>(ud->view)->set_on_checked_changed_listener(js_switch_on_changed, cb_ctx,
                                                                             &js_ctx_release);
     return JS_UNDEFINED;
@@ -957,6 +991,9 @@ inline JSValue js_slider_set_on_value_changed(JSContext* ctx, JSValueConst this_
         return JS_ThrowTypeError(ctx, "Expected function");
     }
     JsCallbackCtx* cb_ctx = create_callback_ctx(ctx, ud->view, argv[0]);
+    if (!cb_ctx) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
     static_cast<UI::SliderView*>(ud->view)->set_on_value_changed_listener(js_slider_on_changed, cb_ctx,
                                                                           &js_ctx_release);
     return JS_UNDEFINED;
@@ -1202,6 +1239,9 @@ inline JSValue js_view_set_on_click_listener(JSContext* ctx, JSValueConst this_v
         return JS_ThrowTypeError(ctx, "Expected function");
     }
     JsCallbackCtx* cb_ctx = create_callback_ctx(ctx, ud->view, argv[0]);
+    if (!cb_ctx) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
     ud->view->set_on_click_listener(js_view_on_click, cb_ctx, &js_ctx_release);
     return JS_UNDEFINED;
 }
@@ -1215,6 +1255,9 @@ inline JSValue js_view_set_on_long_click_listener(JSContext* ctx, JSValueConst t
         return JS_ThrowTypeError(ctx, "Expected function");
     }
     JsCallbackCtx* cb_ctx = create_callback_ctx(ctx, ud->view, argv[0]);
+    if (!cb_ctx) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
     ud->view->set_on_long_click_listener(js_view_on_click, cb_ctx, &js_ctx_release);
     return JS_UNDEFINED;
 }
@@ -1229,6 +1272,9 @@ inline JSValue js_view_set_on_double_click_listener(JSContext* ctx, JSValueConst
         return JS_ThrowTypeError(ctx, "Expected function");
     }
     JsCallbackCtx* cb_ctx = create_callback_ctx(ctx, ud->view, argv[0]);
+    if (!cb_ctx) {
+        return JS_ThrowOutOfMemory(ctx);
+    }
     ud->view->set_on_double_click_listener(js_view_on_click, cb_ctx, &js_ctx_release);
     return JS_UNDEFINED;
 }
@@ -1276,7 +1322,10 @@ inline JSValue js_navigator_push(JSContext* ctx, JSValueConst /*this_val*/, int 
     }
 
     auto* vg = static_cast<UI::ViewGroup*>(ud->view);
-    auto* screen = new JsScreen(vg);
+    auto* screen = new_checked<JsScreen>(ctx, vg);
+    if (!screen) {
+        return JS_EXCEPTION; // ud->attached 保持 false，视图仍归 JS wrapper 安全托管
+    }
     ud->attached = true;
 
     if (argc >= 2) {

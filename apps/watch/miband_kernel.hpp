@@ -94,10 +94,11 @@ extern "C" void miband_kernel_main(void) {
     // 5. 极限压榨内存的任务创建 (总计仅允许 MAX_TASKS=8)
     // ========================================================
 
-    // UI 线程栈 (分配 1024 uint32_t = 4KB，应对复杂的界面状态机)
-    static uint32_t ui_stack[1024];
+    // UI 线程栈 (分配 2048 uint32_t = 8KB，兼顾复杂界面状态机与 QuickJS C 栈预算默认 4KB；
+    // KI-016：原 4KB 栈不足以在保留原生余量的情况下安全运行 JS 解析与执行调用链)
+    static uint32_t ui_stack[2048];
     uint32_t ui_tid =
-        sched.create_task(ui_render_task, ui_stack, 1024 * sizeof(uint32_t), TaskPriority::Realtime)->scheduler.id;
+        sched.create_task(ui_render_task, ui_stack, sizeof(ui_stack), TaskPriority::Realtime)->scheduler.id;
 
     // 将 UI 线程绑定到动态帧调度器
     FrameSchedulerV2::instance().init(30, ui_tid);

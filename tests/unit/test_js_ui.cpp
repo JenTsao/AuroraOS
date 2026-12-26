@@ -427,3 +427,59 @@ TEST_F(JsUIBindingTest, DynamicJsWatchFaceScreenLifecycleAndHeapReclamation) {
 
     delete ramfs;
 }
+
+TEST_F(JsUIBindingTest, WidgetAllocationUnderTightKernelHeapFailsGracefullyWithoutPanic) {
+    // P1-3 (KI-016)：全局 operator new 在内核堆耗尽时会关中断 PANIC。
+    // 用 32KB 紧约束内核堆模拟 miband8 的堆压力，验证 JS 控件分配预检在耗尽前
+    // 抛可捕获 OOM 异常并触发熔断/恢复机制，而不是把宿主系统挂死。
+    alignas(8) std::array<uint8_t, 32 * 1024> tight_heap{};
+    KernelHeap::instance().init(tight_heap.data(), tight_heap.data() + tight_heap.size());
+
+    {
+        JsMiniProgramEngine<131072> engine;
+        ASSERT_TRUE(engine.init());
+        // 用数组持续持有引用，阻止 GC 中途回收，迫使控件在内核堆中累积直至触发预检
+        const char* hog_script = R"(
+            var hold = [];
+            for (let i = 0; i < 2000; i++) {
+                hold.push(aurora.ui.Button(0, 0, 10, 10, 1, 1));
+            }
+        )";
+        EXPECT_FALSE(engine.load_app(hog_script));
+        // 内核堆未被压穿（仍保留安全水位以上的空闲字节）
+        EXPECT_GT(KernelHeap::instance().get_free_memory(), 1024u);
+        EXPECT_TRUE(engine.load_app("var alive_after_oom = 1 + 1;"));
+        // engine 析构时 JS_FreeContext 释放全部 wrapper 引用并 delete 全部控件
+    }
+
+    // 所有控件均已归还紧约束内核堆，随后恢复夹具标准内核堆
+    EXPECT_GT(KernelHeap::instance().get_free_memory(), 30u * 1024u);
+    KernelHeap::instance().init(mock_heap_.data(), mock_heap_.data() + mock_heap_.size());
+}
+
+TEST_F(JsUIBindingTest, DynamicJsWatchFaceSlotTryCreateBypassesKernelHeap) {
+    // P1-3 (KI-016)：内嵌 128KB JsHeap 的动态 JS 表盘不能走 16KB 内核堆分配。
+    // 静态槽位 try_create 应做到内核堆 0 占用，占用期间拒绝重复创建，
+    // 并通过基类指针 delete 正确析构归还槽位（供下一次复用）。
+    const size_t kernel_free_before = KernelHeap::instance().get_free_memory();
+
+    UI::Screen* base = aurora::watch::DynamicJsWatchFaceScreen<131072>::try_create("/lfs/nonexistent_wf.js");
+    ASSERT_NE(base, nullptr);
+    EXPECT_EQ(aurora::watch::DynamicJsWatchFaceScreen<131072>::active_instances(), 1u);
+    EXPECT_EQ(KernelHeap::instance().get_free_memory(), kernel_free_before);
+
+    auto* second = aurora::watch::DynamicJsWatchFaceScreen<131072>::try_create("/lfs/nonexistent_wf.js");
+    EXPECT_EQ(second, nullptr);
+    EXPECT_EQ(KernelHeap::instance().get_free_memory(), kernel_free_before);
+
+    // 基类虚析构 delete：必须归还静态槽位且不污染/破坏内核堆
+    delete base;
+    EXPECT_EQ(aurora::watch::DynamicJsWatchFaceScreen<131072>::active_instances(), 0u);
+    EXPECT_EQ(KernelHeap::instance().get_free_memory(), kernel_free_before);
+
+    // 槽位已归还，可立即再次创建
+    UI::Screen* reused = aurora::watch::DynamicJsWatchFaceScreen<131072>::try_create("/lfs/nonexistent_wf.js");
+    ASSERT_NE(reused, nullptr);
+    delete reused;
+    EXPECT_EQ(aurora::watch::DynamicJsWatchFaceScreen<131072>::active_instances(), 0u);
+}

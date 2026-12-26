@@ -4,6 +4,7 @@
 #include "../../../ui/screen.hpp"
 #include "../../../ui/screen_navigator.hpp"
 #include "../../../apps/js_mini_program_engine.hpp"
+#include "../../../runtime/static_slot_pool.hpp"
 #include "heart_rate_screen.hpp"
 
 namespace aurora {
@@ -14,7 +15,30 @@ private:
     JsMiniProgramEngine<HeapSize> engine_;
     char filepath_[128]{};
 
+    using SlotPool = StaticSlotPool<DynamicJsWatchFaceScreen<HeapSize>, 1>;
+
 public:
+    // 内嵌默认 128KB JsHeap，禁止普通 `new` 进 16KB 内核堆；统一经 try_create 走静态槽位。
+    static DynamicJsWatchFaceScreen* try_create(const char* filepath) noexcept {
+        return SlotPool::try_create(filepath);
+    }
+
+    static size_t active_instances() noexcept {
+        return SlotPool::active_count();
+    }
+
+    static void operator delete(void* ptr) noexcept {
+        if (!ptr)
+            return;
+        if (!SlotPool::release_pointer(ptr)) {
+            ::operator delete(ptr);
+        }
+    }
+
+    static void operator delete(void* ptr, size_t /*size*/) noexcept {
+        operator delete(ptr);
+    }
+
     explicit DynamicJsWatchFaceScreen(const char* filepath) {
         if (filepath) {
             size_t i = 0;

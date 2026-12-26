@@ -6,6 +6,7 @@
 #include "../../../apps/lua_ui_binding.hpp" // ViewUserData (所有权契约)
 #include "heart_rate_screen.hpp"
 #include "../../../ui/screen_navigator.hpp"
+#include "../../../runtime/static_slot_pool.hpp"
 
 namespace aurora {
 namespace watch {
@@ -15,7 +16,33 @@ private:
     MiniProgramEngine engine_;
     char filepath_[128];
 
+    using SlotPool = StaticSlotPool<DynamicWatchFaceScreen, 1>;
+
 public:
+    // 动态创建必须使用 try_create：内嵌 32KB LuaHeap，普通 `new` 会压垮 16KB 内核堆。
+    // 返回 nullptr 表示已有实例在役（静态槽位仅 1 个），由调用方安全跳过。
+    static DynamicWatchFaceScreen* try_create(const char* filepath) noexcept {
+        return SlotPool::try_create(filepath);
+    }
+
+    static size_t active_instances() noexcept {
+        return SlotPool::active_count();
+    }
+
+    // 配合基类 UI::Screen 的虚析构：经 ScreenNavigator `delete (Screen*)ptr` 释放时
+    // 走这里归还静态槽位；非池内指针（若有）回退全局 delete，绝不 free 静态内存。
+    static void operator delete(void* ptr) noexcept {
+        if (!ptr)
+            return;
+        if (!SlotPool::release_pointer(ptr)) {
+            ::operator delete(ptr);
+        }
+    }
+
+    static void operator delete(void* ptr, size_t /*size*/) noexcept {
+        operator delete(ptr);
+    }
+
     DynamicWatchFaceScreen(const char* filepath) {
         int i = 0;
         while (filepath[i] && i < 127) {

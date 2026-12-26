@@ -343,8 +343,39 @@ config QUICKJS_ENGINE
     default n
     help
       Enable the QuickJS JavaScript engine for wearable mini-programs.
-      Allocates an isolated JsHeap pool (default 128KB, minimum safe size 96KB)
-      to execute ES2020 JavaScript. Pools below 96KB are rejected by init().
+      Allocates an isolated JsHeap pool (default 128KB, minimum safe size 96KB).
+      WARNING (Flash footprint): on Cortex-M4F the reachable source-eval engine
+      plus aurora.ui bindings adds ~430 KiB Flash with QUICKJS_BIGNUM=n (~460 KiB
+      with QUICKJS_BIGNUM=y). Instantiating it on a 576KB Flash partition leaves
+      little margin; leave unreferenced or use boards with adequate Flash budget.
+
+config QUICKJS_BIGNUM
+    bool "QuickJS BigFloat/BigDecimal extended bignum support"
+    default n
+    help
+      Enable non-standard BigFloat/BigDecimal extended numeric types (CONFIG_BIGNUM).
+      Disabling it saves ~28 KiB Flash on Cortex-M4F and does not remove standard
+      ES2020 BigInt in the FULL intrinsic profile (BigInt uses libbf independently).
+
+config QUICKJS_LEAN_INTRINSICS
+    bool "Use lean wearable intrinsic set by default (saves ~17KB RAM)"
+    default y
+    help
+      Use JS_NewContextRaw with Base + Eval + JSON + RegExp + Date + MapSet instead
+      of JS_NewContext on firmware builds. Cuts bare VM initialization from ~67.5KB
+      to ~50.5KB per instance. Scripts needing Proxy, TypedArrays, Promise or BigInt
+      can call set_intrinsic_profile(JsIntrinsicProfile::FULL) before init().
+      Host unit tests default to the FULL profile for full ES compatibility.
+
+config QUICKJS_MAX_STACK_SIZE
+    int "QuickJS native C stack budget in bytes"
+    default 4096
+    help
+      Maximum C stack bytes QuickJS may consume (JS_SetMaxStackSize).
+      Must stay well below the calling RTOS task stack minus native binding margin.
+      Default 4096 pairs with miband8's 8KB UI task stack (ui_stack[2048]) so that
+      ~4KB remains for native rendering/bindings/ISRs. Callers on smaller task
+      stacks or with larger dedicated stacks can override via set_max_stack_size().
 
 endmenu
 

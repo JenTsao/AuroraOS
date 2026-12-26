@@ -28,6 +28,7 @@
 | KI-013 | Apollo3 GPIO「F3」 | GPIO 读分组错误（`pin/16` 四组 vs 实际 `pin/32` 两组）及偏移表错误 | 已按手册重写（未真机验证） |
 | KI-014 | 「上真机前置条件」 | Mi Band 8 主控型号（Apollo3 Blue vs Apollo4 Blue Lite）未确认及真机验证阻塞 | 开放阻塞项（硬件待确认） |
 | KI-015 | §KI-015 | QuickJS `alloca` 裸机链接失败与 64KB 小池初始化 OOM 栈溢出递归 | 已修复（含回归测试与本地补丁记录） |
+| KI-016 | §KI-016 | QuickJS P1 适配：Flash/RAM 占用、JS C 栈预算与内核堆 OOM PANIC 隔离 | 已修复（含 P1 回归测试） |
 
 ---
 
@@ -274,3 +275,58 @@ QuickJS 2024-01-13 引入时固件从未真正实例化 `JsMiniProgramEngine`，
   `SmallPoolBelowMinimumRefusesInitSafely`、
   `BareRuntimeSmallPoolContextCreationDoesNotRecurseOnOom`（修复前前两者均
   `0xC00000FD` 栈溢出崩溃）与 `OomPropertyChurnStressIsRecoverable`。
+
+---
+
+<!-- KI-016 -->
+## KI-016. QuickJS P1 适配：Flash/RAM 占用、C 栈预算与内核堆 OOM PANIC 隔离（2026-12-26）
+
+承接 KI-015 修复完成后继续收口适配评估中发现的 3 项 P1：
+
+1. **P1-1 Flash 增量与 VM 初始化 RAM 过大**
+   - 实测基线：接入完整 `JsMiniProgramEngine<131072>` 并开启 `CONFIG_BIGNUM` 时，
+     Cortex-M4F 固件 Flash 占用达 `572,592 B`（576 KiB 分区的 **97.11%**，余量仅 16.8 KiB）。
+   - 措施：
+     - 新增 Kconfig `QUICKJS_BIGNUM`（默认 `n`），根 `CMakeLists.txt` 仅在开启时定义
+       `CONFIG_BIGNUM`。去掉非标准 BigFloat/BigDecimal 扩展可省 **27.7 KiB Flash**
+       （接入后 `544,216 B` / 92.27%，余量回升至 **44.5 KiB**）；标准 BigInt 不受影响。
+     - 新增 Kconfig `QUICKJS_LEAN_INTRINSICS`（固件默认 `y`，Host 默认 `FULL`）与
+       `JsIntrinsicProfile::{FULL, WEARABLE_LEAN}`、`set_intrinsic_profile()`。
+       WEARABLE_LEAN 经 `JS_NewContextRaw` 仅注册 Base+Eval+JSON+RegExp+Date+MapSet，
+       实测裸 VM 初始化内存从 **67.5KB 降到 50.5KB**（每实例省约 17KB RAM）。
+     - Kconfig `QUICKJS_ENGINE` help 如实标注 Cortex-M4F 上 QuickJS 的 Flash 成本。
+
+2. **P1-2 JS C 栈上限（原硬编码 32768B）与 4KB 任务栈错配**
+   - 措施：
+     - 新增 Kconfig `QUICKJS_MAX_STACK_SIZE`（默认 **4096B**）与
+       `set_max_stack_size()` / `get_max_stack_size()`（Runtime 存活时调用立即生效）。
+       Host 默认仍保持 32KB 以兼容既有测试。
+     - miband8 `apps/watch/miband_kernel.hpp` 的 `ui_stack` 从 4KB 扩至 **8KB**
+       （`ui_stack[2048]`，`create_task` 直接传 `sizeof(ui_stack)` 防漂移），
+       使 4KB JS 栈预算外仍有约 4KB 原生渲染/绑定/ISR 余量（仅 +4KB 静态 BSS）。
+     - `begin_execution_budget()` 每次执行前调用 `JS_UpdateStackTop(rt_)` 重新锚定
+       栈顶，防止 `init()` 与脚本执行不在同一调用栈深度时栈检查基准漂移。
+
+3. **P1-3 JS 控件与含大引擎的 Screen 冲击 16KB 内核堆触发 OOM PANIC**
+   - 根因：全局 `operator new` 走 KernelHeap，耗尽时关中断死循环 PANIC；而 miband8
+     内核堆仅 16KB。JS 控件 `new UI::*` 绕过 `JsHeap`；内嵌 32KB `LuaHeap` / 128KB
+     `JsHeap` 的 `DynamicWatchFaceScreen` / `DynamicJsWatchFaceScreen` 若用普通 `new`
+     分配必超内核堆容量（原 `WatchFaceStoreScreen` 即如此调用，且 `push` 失败会泄漏）。
+   - 措施：
+     - `apps/js_ui_binding.hpp` 新增 `kernel_heap_has_headroom()` / `new_checked<T>()`，
+       每次 `new` 控件（含 `JsScreen`）或 `JsCallbackCtx` 前预检内核堆余量（除对象外
+       至少保留 `kKernelHeapSafetyReserve = 2048B` 安全水位），不足时抛
+       `JS_ThrowOutOfMemory` 走 JS 异常与熔断路径；`wrap_view` / `JsTextView` / `JsScreen`
+       对 `nullptr` 正确返回 `JS_EXCEPTION` 且不破坏 `attached` 所有权状态。
+     - 新增 `runtime/static_slot_pool.hpp`（IRQ 临界区保护槽位、placement-new 创建），
+       两个动态表盘 Screen 提供 `try_create()`（静态槽位 0 内核堆占用，占用中返回
+       `nullptr`）与类级 `operator delete`（配合 `UI::Screen` 虚析构归还槽位）。
+       `WatchFaceStoreScreen` 改用 `try_create` + `push` 失败 `delete` 兜底。
+
+- 回归测试（新增 6 项，全部通过）：
+  - `QuickJsVmTest.LeanIntrinsicProfileReducesRamAndKeepsCoreBuiltins`
+  - `QuickJsVmTest.ConfigurableMaxStackSizeContainsDeepRecursion`
+  - `JsUIBindingTest.WidgetAllocationUnderTightKernelHeapFailsGracefullyWithoutPanic`
+  - `JsUIBindingTest.DynamicJsWatchFaceSlotTryCreateBypassesKernelHeap`
+  - `DynamicWatchFaceTest.DynamicLuaWatchFaceSlotTryCreateBypassesKernelHeap`
+  （其中栈测试另验证了正常脚本在预算内通过、无限递归被栈上限终止且恢复求值成功。）

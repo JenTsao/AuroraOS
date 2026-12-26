@@ -26,6 +26,15 @@ extern "C" {
 extern AuroraFrameBuffer g_fb;
 extern void aurora_get_time(uint32_t& h, uint32_t& m);
 
+// VM 内建 intrinsic 档位（KI-016 / P1-1）：
+//   - FULL：完整 ES 内建（含 BigInt/Proxy/TypedArray/Promise/String.normalize 等）。
+//   - WEARABLE_LEAN：Base + Eval + JSON + RegExp + Date + MapSet，省略上述重型内建。
+// 实测裸 VM 初始化内存：FULL 67.5KB → LEAN 50.5KB（每实例省约 17KB RAM）。
+enum class JsIntrinsicProfile : uint8_t {
+    FULL = 0,
+    WEARABLE_LEAN = 1
+};
+
 template <size_t HeapSize = 131072> class JsMiniProgramEngine : public IJsExecutionHost {
 private:
     JSRuntime* rt_{nullptr};
@@ -45,6 +54,24 @@ private:
 
     uint32_t instruction_budget_{kDefaultInstructionBudget};
     uint32_t budget_remaining_{0};
+
+    // C 栈预算（P1-2）：RTOS 任务栈有限，硬编码 32KB 上限在穿戴任务上形同虚设。
+    // Host 保持 32KB 兼容既有测试；固件取 Kconfig 配置，未配置时默认 4096B
+    // （需宿主任务栈 >= 8KB，例如已扩至 8KB 的 miband8 ui_stack；JS 解析阶段
+    // 的递归下降调用链本身就需要约 2~3KB，过小的预算会误杀普通脚本）。
+#if defined(AURORA_HOST_TEST)
+    uint32_t max_stack_size_{32768u};
+#elif defined(CONFIG_QUICKJS_MAX_STACK_SIZE)
+    uint32_t max_stack_size_{static_cast<uint32_t>(CONFIG_QUICKJS_MAX_STACK_SIZE)};
+#else
+    uint32_t max_stack_size_{4096u};
+#endif
+
+#if !defined(AURORA_HOST_TEST) && defined(CONFIG_QUICKJS_LEAN_INTRINSICS) && CONFIG_QUICKJS_LEAN_INTRINSICS
+    JsIntrinsicProfile intrinsic_profile_{JsIntrinsicProfile::WEARABLE_LEAN};
+#else
+    JsIntrinsicProfile intrinsic_profile_{JsIntrinsicProfile::FULL};
+#endif
 
     // ========================================================
     // 钩子错误熔断器（Circuit Breaker）
@@ -88,6 +115,11 @@ private:
 
     void begin_execution_budget() noexcept {
         budget_remaining_ = instruction_budget_;
+        // 每次执行入口重新锚定 C 栈顶：避免 init() 与 load_app/回调不在同一调用
+        // 栈深度（或切换了任务上下文）时 JS_SetMaxStackSize 的栈检查基准漂移。
+        if (rt_) {
+            JS_UpdateStackTop(rt_);
+        }
     }
 
     void handle_execution_failure() noexcept {
@@ -284,6 +316,28 @@ public:
         return instruction_budget_;
     }
 
+    // 设置 C 栈预算（字节数），必须小于宿主调用任务的实际可用栈减去原生开销。
+    // init() 前设置作为初始值；运行中调用若 Runtime 已存在则立即生效。
+    void set_max_stack_size(uint32_t bytes) noexcept {
+        max_stack_size_ = bytes;
+        if (rt_) {
+            JS_SetMaxStackSize(rt_, bytes);
+        }
+    }
+
+    [[nodiscard]] uint32_t get_max_stack_size() const noexcept {
+        return max_stack_size_;
+    }
+
+    // 在 init() 前选择 intrinsic 档位（重配 VM 需重新 init() 生效）。
+    void set_intrinsic_profile(JsIntrinsicProfile profile) noexcept {
+        intrinsic_profile_ = profile;
+    }
+
+    [[nodiscard]] JsIntrinsicProfile get_intrinsic_profile() const noexcept {
+        return intrinsic_profile_;
+    }
+
     [[nodiscard]] bool is_script_faulted() const noexcept {
         return script_faulted_;
     }
@@ -321,10 +375,22 @@ public:
         // 堆积到 OOM。必须把阈值压到池容量量级，GC 才有机会先于耗尽发生。
         JS_SetGCThreshold(rt_, HeapSize / 2);
 
-        JS_SetMaxStackSize(rt_, 32768);
+        JS_SetMaxStackSize(rt_, max_stack_size_);
         JS_SetInterruptHandler(rt_, js_interrupt_handler, this);
 
-        ctx_ = JS_NewContext(rt_);
+        if (intrinsic_profile_ == JsIntrinsicProfile::WEARABLE_LEAN) {
+            ctx_ = JS_NewContextRaw(rt_);
+            if (ctx_) {
+                JS_AddIntrinsicBaseObjects(ctx_);
+                JS_AddIntrinsicEval(ctx_);
+                JS_AddIntrinsicJSON(ctx_);
+                JS_AddIntrinsicRegExp(ctx_);
+                JS_AddIntrinsicDate(ctx_);
+                JS_AddIntrinsicMapSet(ctx_);
+            }
+        } else {
+            ctx_ = JS_NewContext(rt_);
+        }
         if (!ctx_) {
             JS_FreeRuntime(rt_);
             rt_ = nullptr;

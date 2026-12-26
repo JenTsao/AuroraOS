@@ -175,3 +175,22 @@ TEST_F(DynamicWatchFaceTest, OrphanLuaViewsReclaimedByGC) {
     // __gc 终结器 delete——若无终结器，此处内核堆将少归还一份 TextView。
     EXPECT_EQ(KernelHeap::instance().get_free_memory(), free_before);
 }
+
+TEST_F(DynamicWatchFaceTest, DynamicLuaWatchFaceSlotTryCreateBypassesKernelHeap) {
+    // P1-3 (KI-016)：内嵌 32KB LuaHeap 的表盘 Screen 在真机上若用 `new` 分配进
+    // 16KB 内核堆必触发 OOM PANIC。静态槽位 try_create 必须 0 内核堆占用，
+    // 占用期间拒绝重复创建，经基类虚析构 delete 后完整归还槽位。
+    const size_t kernel_free_before = KernelHeap::instance().get_free_memory();
+
+    UI::Screen* base = DynamicWatchFaceScreen::try_create("/lfs/nonexistent.lua");
+    ASSERT_NE(base, nullptr);
+    EXPECT_EQ(DynamicWatchFaceScreen::active_instances(), 1u);
+    EXPECT_EQ(KernelHeap::instance().get_free_memory(), kernel_free_before);
+
+    EXPECT_EQ(DynamicWatchFaceScreen::try_create("/lfs/other.lua"), nullptr);
+    EXPECT_EQ(KernelHeap::instance().get_free_memory(), kernel_free_before);
+
+    delete base;
+    EXPECT_EQ(DynamicWatchFaceScreen::active_instances(), 0u);
+    EXPECT_EQ(KernelHeap::instance().get_free_memory(), kernel_free_before);
+}

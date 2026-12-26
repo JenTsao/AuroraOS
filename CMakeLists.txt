@@ -257,7 +257,10 @@ endif()
 
 if(CONFIG_QUICKJS_ENGINE)
     target_include_directories(auroraOS.elf PRIVATE ${CMAKE_SOURCE_DIR}/3rdparty/quickjs)
-    target_compile_definitions(auroraOS.elf PRIVATE CONFIG_NO_PTHREAD CONFIG_BIGNUM "CONFIG_VERSION=\"2024-01-13\"" __STDC_FORMAT_MACROS)
+    target_compile_definitions(auroraOS.elf PRIVATE CONFIG_NO_PTHREAD "CONFIG_VERSION=\"2024-01-13\"" __STDC_FORMAT_MACROS)
+    if(CONFIG_QUICKJS_BIGNUM)
+        target_compile_definitions(auroraOS.elf PRIVATE CONFIG_BIGNUM)
+    endif()
 endif()
 
 # Optional Bootloader Target (Secure Boot with Ed25519)
