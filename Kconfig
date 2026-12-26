@@ -24,6 +24,12 @@ config BOARD_QEMU_AARCH64_VIRT
 config BOARD_QEMU_MPS2_AN500
     bool "QEMU MPS2+ AN500 (Cortex-M7)"
 
+config BOARD_QEMU_MPS2_AN385
+    bool "QEMU MPS2 AN385 (Cortex-M3, CMSDK, 4MB SRAM)"
+
+config BOARD_QEMU_MPS2_AN386
+    bool "QEMU MPS2 AN386 (Cortex-M4 soft-float, CMSDK, 4MB SRAM)"
+
 endchoice
 
 config BOARD
@@ -34,6 +40,8 @@ config BOARD
     default "nucleo_l031k6" if BOARD_NUCLEO_L031K6
     default "qemu_aarch64_virt" if BOARD_QEMU_AARCH64_VIRT
     default "qemu_mps2_an500" if BOARD_QEMU_MPS2_AN500
+    default "qemu_mps2_an385" if BOARD_QEMU_MPS2_AN385
+    default "qemu_mps2_an386" if BOARD_QEMU_MPS2_AN386
 
 menu "System Core Configuration"
 
@@ -323,7 +331,7 @@ menu "Applications and runtimes"
 
 config LUA_VM
     bool "Lua 5.4.6 Virtual Machine"
-    default y if BOARD_MIBAND8
+    default y if BOARD_MIBAND8 || BOARD_QEMU_MPS2_AN385
     default n
     help
       Enable the Lua scripting engine.

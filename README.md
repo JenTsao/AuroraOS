@@ -74,11 +74,11 @@ AuroraOS 是一个面向资源受限嵌入式终端的研究/开发型 AIOS 平�
 | 指标 | 说明 |
 |------|------|
 | 内核版本 | July Kernel `0.2.0`（见 [config/config.h](config/config.h)） |
-| 目标架构 | ARM Cortex-M0+ / M3 / M4F / M7 (Thumb-2 / ARMv7E-M)、RISC-V 32 (RV32IMAC)、ARMv8-A AArch64（实验性） |
-| 支持板级（6 个） | TI `lm3s6965-qb` (Cortex-M3, QEMU 主仿真平台)、`qemu_rv32_virt` (RV32IMAC, QEMU + virtio)、`qemu_mps2_an500` (Cortex-M7 + FPv5-SP, QEMU + 大内存 AI/Agent 平台)、ST `nucleo_l031k6` (Cortex-M0+, 编译/体积门禁，待真机 HIL)、小米手环 8 `miband8` (Apollo3 M4F, 编译/体积门禁，待真机 HIL)、`qemu_aarch64_virt` (ARMv8-A, 实验性) |
+| 目标架构 | ARM Cortex-M0+ / M3 / M4 / M4F / M7 (Thumb-2 / ARMv7E-M)、RISC-V 32 (RV32IMAC)、ARMv8-A AArch64（实验性） |
+| 支持板级（8 个） | TI `lm3s6965-qb` (Cortex-M3, QEMU 主仿真平台)、`qemu_rv32_virt` (RV32IMAC, QEMU + virtio)、`qemu_mps2_an500` (Cortex-M7 + FPv5-SP, QEMU + 大内存 AI/Agent 平台)、`qemu_mps2_an385` (Cortex-M3, CMSDK UART + 4MB SRAM, 默认 Lua VM)、`qemu_mps2_an386` (Cortex-M4 软浮点整数/DSP, CMSDK UART；QEMU cortex-m4 无 VFP)、ST `nucleo_l031k6` (Cortex-M0+, 编译/体积门禁，待真机 HIL)、小米手环 8 `miband8` (Apollo3 M4F, 编译/体积门禁，待真机 HIL)、`qemu_aarch64_virt` (ARMv8-A, 实验性) |
 | 构建系统 | CMake (`>= 3.20`, 严格 ISO C++17) + Kconfig（configure 阶段自动生成至构建目录，支持 `AURORA_KCONFIG_OVERLAY`） |
 | 主机测试 | 1007 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **1008 项 CTest** |
-| CI/CD | GitHub Actions — **5 个工作流共 33 个 Job**（`build.yml` 25 + `driver_htl.yml` 5 + `codeql.yml` 1 + `fuzz-nightly.yml` 1 + `perf.yml` 1；QEMU 串口断言内置于 4 个 QEMU 构建 Job，HIL 均为 QEMU 仿真验证） |
+| CI/CD | GitHub Actions — **5 个工作流共 35 个 Job**（`build.yml` 27 + `driver_htl.yml` 5 + `codeql.yml` 1 + `fuzz-nightly.yml` 1 + `perf.yml` 1；QEMU 串口断言内置于 6 个 QEMU 构建 Job，其中 AArch64 为 bootstrap 非阻塞观察项，HIL 均为 QEMU 仿真验证） |
 | 开发语言 | C++17（内核 / 子系统 / UI / AI）+ C（驱动 / lwIP / Lua / QuickJS / NimBLE / LittleFS）+ ARM / RISC-V / AArch64 Assembly |
 | 第三方依赖 | lwIP 2.1.3 · Lua 5.4.6 · LittleFS 2.11.3 (git submodule) · QuickJS 2024-01-13 · Apache NimBLE (git submodule + `3rdparty/nimble_port`) · ed25519 · GoogleTest v1.17.0（仅 host 测试，FetchContent 引入） |
 
@@ -142,7 +142,7 @@ AuroraOS/
 ├── bootloader/           # 安全启动 (Ed25519 验签 + OTA A/B 双分区，lm3s6965 目标构建 bootloader.elf)
 ├── hal/                  # 平台无关硬件抽象接口 (I2C/I2C 总线串行化, SPI, GPIO, Camera, SecureStorage)
 ├── arch/                 # 架构抽象层 (ARM Cortex-M0+/M3/M4/M4F/M7[含 cm_common], ARMv8-A AArch64[MMU/GIC], RISC-V RV32IMAC)
-├── boards/               # 板级支持包 (ti/lm3s6965-qb, st/nucleo-l031k6, xiaomi/miband8, qemu/rv32_virt, qemu/mps2-an500, qemu/aarch64_virt)
+├── boards/               # 板级支持包 (ti/lm3s6965-qb, st/nucleo-l031k6, xiaomi/miband8, qemu/rv32_virt, qemu/mps2-an500, qemu/mps2-an385, qemu/mps2-an386, qemu/aarch64_virt)
 ├── drivers/              # 驱动层 (display[帧缓冲/bitmap_font/Renderer2D/SSD1306/ST7789/OLED-Mock], input[GT316/Button/Gesture], sensor[BHI260AP/PPG], rtc[DS3231], rf[频谱感知], gpu[SoftGPU/高斯模糊], virtio[mmio/blk/gpu], camera, usb, storage, watchdog, power)
 ├── vfs/                  # 虚拟文件系统 (VNode, RamFS, ProcFS, LittleFS, PhotonCache, UART SoftBus)
 ├── net/                  # 网络子系统 (LinkLayer, ProtocolRegistry, 防火墙, 包捕获, 扫描器, BLE HCI/NimBLE/安全, 分布式软总线, Stealth, WirelessIDS, virtio-net)
@@ -162,7 +162,7 @@ AuroraOS/
 ├── tests/                # 验证套件 (1007 个 GoogleTest + SdkContractSync = 1008 项 CTest, 微基准 tests/bench/, LibFuzzer 靶子)
 ├── 3rdparty/             # 第三方依赖 (lwIP, Lua, LittleFS, QuickJS, NimBLE, ed25519；nimble_port 为本地适配层)
 ├── DOCS/                 # 架构/移植/硬件/安全/教程文档与项目完成度评估
-├── .github/workflows/    # GitHub Actions CI 配置 (5 个工作流，33 个 Job)
+├── .github/workflows/    # GitHub Actions CI 配置 (5 个工作流，35 个 Job)
 ├── ARCHITECTURE.md       # 架构说明
 ├── AGENTS.md             # AI 编程与架构工程契约
 ├── Kconfig               # 根 Kconfig 配置定义（source "ai/february/Kconfig"）
@@ -181,7 +181,7 @@ AuroraOS/
 | `bootloader/` | 安全启动 | 固件验签与 OTA | Ed25519 验签 + A/B 双分区断电安全；当前仅 `lm3s6965-qb` 构建 `bootloader.elf`（开发配置默认 `CONFIG_OTA_DEV_MODE=1`） |
 | `hal/` | 硬件抽象 | 平台无关外设接口 | `i2c_hal.hpp` / `i2c_bus.hpp`（串行化总线锁）、`spi_hal.hpp`、`gpio_hal.hpp`、`camera_hal.hpp`、`secure_storage_hal.hpp` + fail-closed 弱符号桩 |
 | `arch/` | 架构抽象 | 多架构汇编与寄存器适配 | Cortex-M0+/M3/M4/M4F/M7（M3/M4/M7 共用 `arch/arm/cortex-m/common/arch_cm_common.hpp`）、ARMv8-A AArch64（4 级 MMU + GIC，实验性）、RISC-V RV32IMAC（含 PMP） |
-| `boards/` | 板级支持 | 具体硬件与 QEMU 目标绑定 | `ti/lm3s6965-qb`、`st/nucleo-l031k6`、`xiaomi/miband8`、`qemu/rv32_virt`、`qemu/mps2-an500`、`qemu/aarch64_virt`；含 `board.cmake`、`board.h/.cpp` 与 `get_*_hal()` 工厂 |
+| `boards/` | 板级支持 | 具体硬件与 QEMU 目标绑定 | `ti/lm3s6965-qb`、`st/nucleo-l031k6`、`xiaomi/miband8`、`qemu/rv32_virt`、`qemu/mps2-an500`、`qemu/mps2-an385`、`qemu/mps2-an386`、`qemu/aarch64_virt`；含 `board.cmake`、`board.h/.cpp` 与 `get_*_hal()` 工厂 |
 | `drivers/` | 驱动层 | 硬件外设驱动 | 显示（帧缓冲/`bitmap_font.hpp` 1bpp/4bpp 与 `.afont`/Renderer2D/SSD1306/ST7789/OLED-Mock）、输入（GT316/Button/Gesture）、传感器（心率/BHI260AP/健康算法）、时钟（DS3231 RTC）、射频（频谱感知 `drivers/rf/`）、GPU（软 GPU `drivers/gpu/soft_gpu.cpp` + RGB565 高斯模糊）、virtio（`drivers/virtio/` modern v2 + split virtqueue，仅 QEMU virt 板）、camera（host 测试）、存储、USB、看门狗、电源 |
 | `vfs/` | 子系统 | 虚拟文件系统 | VNode 多态抽象、RamFS、ProcFS、LittleFS + PhotonCache LRU 页缓存、UART SoftBus；路径遍历防护，8KB M0+ 自动裁剪 |
 | `net/` | 子系统 | 网络协议栈、互联与安全 | `LinkLayer` + L4 `ProtocolRegistry`、lwIP 2.1.3、防火墙、包捕获、扫描器、分布式软总线（HMAC-SHA256 + 防重放）、BLE HCI/NimBLE/安全矩阵、Stealth/BleStealth、WirelessIDS（部分 🚧）、`virtio_net` |
@@ -278,6 +278,8 @@ AuroraOS/
 | 移植 | Cortex-M3 (`lm3s6965-qb`, QEMU) | ✅ | 主仿真/HIL 平台，完整运行（实测约 67.7KB text / 43.5KB BSS，预算 69.6KB / 46.1KB） |
 | 移植 | RISC-V RV32 (`qemu_rv32_virt`, QEMU) | ✅ | 独立异常向量 + PMP + virtio-net/blk/gpu，通过 QEMU 串口断言与板上 `selftest` |
 | 移植 | Cortex-M7 (`qemu_mps2_an500`, QEMU) | ✅ | ARMv7E-M + FPv5-SP 硬浮点 + 32B I/D-Cache + CMSDK UART + 4MB SSRAM，通过 QEMU 串口断言（需 QEMU ≥ 8.0；大内存 AI/Agent 推荐目标） |
+| 移植 | Cortex-M3 (`qemu_mps2_an385`, QEMU) | ✅ | 第二套 M3 参考板（ARM CMSDK 外设族而非 Stellaris），4MB SSRAM + 4MB SRAM，默认开启 `CONFIG_LUA_VM`；通过 QEMU 串口断言（28 项）+ `--strict-send` + 板上 `selftest` |
+| 移植 | Cortex-M4 软浮点 (`qemu_mps2_an386`, QEMU) | ✅ | 首个使用 `cm4` 架构变体的运行目标，验证 Cortex-M4 整数/DSP/MPU/调度与 CMSDK 外设路径；通过 QEMU 串口断言（27 项）+ `--strict-send` + 板上 `selftest`。注：QEMU `cortex-m4` CPU 模型无可用 VFP，FPU 惰性压栈覆盖由 AN500 (M7) 承担 |
 | 移植 | Cortex-M0+ (`nucleo_l031k6`) | ✅ | 64KB Flash / 8KB SRAM 极简裁剪（实测 text 16220 B / BSS 5216 B ≈ 5.1KB，预算 6144 B）；编译与体积门禁通过，待真机 HIL |
 | 移植 | Cortex-M4F (`miband8`, Apollo3 Blue) | 🚧 | `miband_kernel_main()` 完整启动链路（时钟树/UI/传感器/BLE/Idle/SysTick）；CI 按 576KB Flash / 384KB SRAM 硬限与段棘轮门禁（MinSizeRel 实测 text ≈ 94KB / data ≈ 44KB / BSS ≈ 79KB [81016 B]，预算 81920 B）；已通过编译链接，待真机 HIL |
 | 移植 | ARMv8-A AArch64 (`qemu_aarch64_virt`, 实验性) | 🚧 | 4 级 MMU + GIC + virtio 设备挂载；CI 构建阻塞，QEMU 启动断言处于 bootstrap 观察期 |
@@ -286,7 +288,7 @@ AuroraOS/
 | 实验性 | NFC 卡模拟 / WiFi 驱动 (`experimental/`) | 🚧 | NFC 控制器抽象与 WiFi 驱动 (RTL8187L/RTL8812AU) 均已实现并通过 Host 编译/测试，缺物理硬件实测 |
 | 实验性 | SoftGPU (`experimental/drivers/gpu/soft_gpu_device.cpp`) | ❌ | `experimental/` 扩展设备仅参与 Host 测试、无固件构建目标；稳定版软 GPU `drivers/gpu/soft_gpu.cpp` 已编入固件 |
 | 工程 | 主机单元测试 (`tests/`) | ✅ | **1007 个 GoogleTest + `SdkContractSync` = 1008 项 CTest**（覆盖内核调度/同步/IPC/CSpace/内存、VFS/LittleFS/PhotonCache、网络分层/防火墙/扫描器/BLE/SoftBus、NIDS/HIDS/响应、UI/字体/高斯模糊/浮层、Lua/QuickJS、February 端侧/SoftBus/LLM/Agent、RTC/闹钟/RF/安全负向与实验模块，`ctest -R February` 可单独运行） |
-| 工程 | CI/CD (GitHub Actions) | ✅ | **33 Jobs / 5 Workflows**：`build.yml` (25) + `driver_htl.yml` (5) + `codeql.yml` (1) + `fuzz-nightly.yml` (1) + `perf.yml` (1)；含 6 目标固件构建、QEMU 串口断言与仿真 HIL、ASAN/UBSAN/TSAN、clang-tidy/cppcheck/CodeQL、告警棘轮、大小预算、Kconfig 矩阵、架构依赖扫描与 gitleaks |
+| 工程 | CI/CD (GitHub Actions) | ✅ | **35 Jobs / 5 Workflows**：`build.yml` (27) + `driver_htl.yml` (5) + `codeql.yml` (1) + `fuzz-nightly.yml` (1) + `perf.yml` (1)；含 8 目标固件构建、QEMU 串口断言与仿真 HIL、ASAN/UBSAN/TSAN、clang-tidy/cppcheck/CodeQL、告警棘轮、大小预算、Kconfig 矩阵、架构依赖扫描与 gitleaks |
 | 工程 | 性能度量 Metrics (DWT) | ✅ | DWT 采样 + QEMU 基准测试套件 (`scripts/benchmark_runner.py`) + 宿主机微基准 (`tests/bench/`) |
 
 ---
@@ -401,6 +403,18 @@ cmake --build build_m7 -j8
 qemu-system-arm -M mps2-an500 -cpu cortex-m7 -nographic -kernel build_m7/auroraOS.elf
 # 如需启用外接 LLM + 高权限 Agent，追加：-DAURORA_KCONFIG_OVERLAY=config/presets/mps2-an500-llm-agent.config
 
+# 2b. Cortex-M3 (QEMU MPS2 AN385, CMSDK UART + 4MB SRAM，默认启用 Lua VM)
+cmake -S . -B build_an385 -DBOARD=qemu_mps2_an385 \
+  -DCMAKE_TOOLCHAIN_FILE=config/toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build_an385 -j8
+qemu-system-arm -M mps2-an385 -cpu cortex-m3 -nographic -kernel build_an385/auroraOS.elf
+
+# 2c. Cortex-M4 软浮点整数/DSP (QEMU MPS2 AN386, cm4 架构变体)
+cmake -S . -B build_an386 -DBOARD=qemu_mps2_an386 \
+  -DCMAKE_TOOLCHAIN_FILE=config/toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build_an386 -j8
+qemu-system-arm -M mps2-an386 -cpu cortex-m4 -nographic -kernel build_an386/auroraOS.elf
+
 # 3. Cortex-M0+ (ST Nucleo-L031K6, 64KB Flash / 8KB SRAM)
 cmake -S . -B build_m0plus -DBOARD=nucleo_l031k6 \
   -DCMAKE_TOOLCHAIN_FILE=config/toolchain.cmake -DCMAKE_BUILD_TYPE=Release
@@ -479,9 +493,9 @@ docker run --rm -it -v "${PWD}:/workspace" -w /workspace auroraos-dev bash
 # 容器内可执行 cmake -S tests ... 或固件 cmake -S . -B build ... 配置与构建
 ```
 
-### ⚙️ 持续集成流水线 (CI/CD 33 Jobs / 5 Workflows)
+### ⚙️ 持续集成流水线 (CI/CD 35 Jobs / 5 Workflows)
 
-GitHub Actions 共有 **5 个工作流文件、33 个独立 Job**（主工作流 `build.yml` 25 + 驱动专项 `driver_htl.yml` 5 + `codeql.yml` 1 + `fuzz-nightly.yml` 1 + `perf.yml` 1）：
+GitHub Actions 共有 **5 个工作流文件、35 个独立 Job**（主工作流 `build.yml` 27 + 驱动专项 `driver_htl.yml` 5 + `codeql.yml` 1 + `fuzz-nightly.yml` 1 + `perf.yml` 1）：
 
 | 分类 | Job 名称 | 触发与验证目标 | 门禁性质 |
 | :--- | :--- | :--- | :--- |
@@ -491,6 +505,8 @@ GitHub Actions 共有 **5 个工作流文件、33 个独立 Job**（主工作流
 | | `build-m0plus` | ST Nucleo-L031K6 (Cortex-M0+) 编译 + 64KB Flash / 8KB SRAM 资源检查 | 阻塞门禁 |
 | | `build-aarch64` | QEMU AArch64 Virt (ARMv8-A, 实验性) 固件编译 + QEMU 串口断言（启动步骤 bootstrap 观察期非阻塞） | 阻塞门禁（构建） |
 | | `build-cortex-m7` | QEMU MPS2+ AN500 (Cortex-M7, ARMv7E-M + FPv5-SP) 编译 + QEMU 串口断言 | 阻塞门禁 |
+| | `build-mps2-an385` | QEMU MPS2 AN385 (Cortex-M3, CMSDK + Lua VM) 编译 + QEMU 串口断言（`--strict-send`）+ `hil_runner.py` + 尺寸预算 | 阻塞门禁 |
+| | `build-mps2-an386` | QEMU MPS2 AN386 (Cortex-M4 软浮点) 编译 + QEMU 串口断言（`--strict-send`）+ `hil_runner.py` + 尺寸预算 | 阻塞门禁 |
 | | `kconfig-matrix` | Kconfig 覆盖矩阵：LM3S6965 `net-off`、MPS2 AN500 `lua-on`、MiBand 8 `no-quickjs` 逐项校验并编译 | 阻塞门禁 |
 | | `sdk-template` | 使用 `arm-none-eabi` 编译并链接 `sdk/template`，验证 SDK 契约头自包含 | 阻塞门禁 |
 | **质量与安全** (`build.yml` / `codeql.yml`) | `unit-tests` | 1007 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（`ctest` 共 1008 项）+ `check_syscall_abi.py` 桩/真 ABI 一致性校验；归档 JUnit XML 与 CTest 日志 | 阻塞门禁 |
@@ -501,7 +517,7 @@ GitHub Actions 共有 **5 个工作流文件、33 个独立 Job**（主工作流
 | | `cppcheck` | `cppcheck` 增量扫描本次变更的驱动与 OSAL 适配层源文件 | 阻塞门禁 |
 | | `codeql` (`codeql.yml`) | CodeQL 跨过程/跨文件污点数据流分析（`security-extended` 查询集，覆盖 lm3s6965 固件 + 主机测试两棵源码树，每周定时 + PR/Push），排除 `3rdparty/`/`tests/` | 报告归档（Security 告警） |
 | | `clang-format` | 仅对本次变更的 C/C++ 代码行做增量格式门禁（排除 `3rdparty/` 与 `tests/`） | 阻塞门禁 |
-| | `compiler-warnings` | 6 板级 `-Wall -Wextra` 全量编译，`scripts/warning_gate.py` 对照 `config/warning_baseline/<board>.txt` 告警棘轮（4/6 板已设基线，rv32/aarch64 暂为报告模式） | 阻塞门禁（已设基线）/ 报告归档 |
+| | `compiler-warnings` | 8 板级 `-Wall -Wextra` 全量编译，`scripts/warning_gate.py` 对照 `config/warning_baseline/<board>.txt` 告警棘轮（4/8 板已设基线，rv32/aarch64/an385/an386 暂为报告模式） | 阻塞门禁（已设基线）/ 报告归档 |
 | | `compiler-warnings-host` | 主机测试 `-Wall -Wextra` 编译（不排除 `tests/`），按平台匹配 `host-tests-Linux.txt` / `host-tests-Windows.txt` 基线 | 阻塞门禁 |
 | | `gitleaks` | 全历史密钥/凭据泄漏扫描（默认规则 + `.gitleaks.toml`） | 阻塞门禁 |
 | **度量与规范** (`build.yml` / `fuzz-nightly.yml` / `perf.yml`) | `coverage` | `gcovr` 覆盖率报告（归档 XML + JUnit/测试日志）+ 行覆盖率棘轮 `COVERAGE_MIN_LINE=69.0`（本地实测基线约 70.1%，回退即失败） | 阻塞门禁（棘轮已激活） |
@@ -573,6 +589,7 @@ AuroraOS 采用**纵向分层 + 横向能力隔离**架构：自顶向下分为�
                                    │  ti/lm3s6965-qb · st/nucleo-l031k6             │
                                    │  xiaomi/miband8 · qemu/rv32_virt               │
                                    │  qemu/mps2-an500 · qemu/aarch64_virt           │
+                                   │  qemu/mps2-an385 · qemu/mps2-an386             │
                                    └────────────────────────────────────────────────┘
 ```
 
@@ -847,7 +864,7 @@ GUIX 自底向上由 **窗口合成器 (Compositor)**、**多态窗口 (Window)*
 ### 已完成工程里程碑（代码 + Host / QEMU 自动化验证）
 
 - ✅ **微内核核心与同步/定时加固**：O(1) 32 级调度、TLSF 堆、MPU SRD 栈哨兵、Mutex PIP/IPCP/死锁检测、无堆 POSIX 信号量池、`ProcessTimerManager`、seL4 风格 IPC 阻塞语义与 `SyscallValidator`。
-- ✅ **多架构与板级支持**：6 目标 CMake/Kconfig 同源构建（Cortex-M0+/M3/M4F/M7、RV32IMAC、AArch64 实验性）、`arch/arm/cortex-m/common/` 公共层、4 个 QEMU 目标串口断言。
+- ✅ **多架构与板级支持**：8 目标 CMake/Kconfig 同源构建（Cortex-M0+/M3/M4/M4F/M7、RV32IMAC、AArch64 实验性）、`arch/arm/cortex-m/common/` 公共层、6 个 QEMU 目标串口断言（含 5 个阻塞门禁目标）。
 - ✅ **互联、安全与驱动矩阵**：`LinkLayer` + `ProtocolRegistry`、lwIP、NIDS/HIDS/自动响应、`SecureStorage` HAL、BLE H4 + NimBLE 桥接（含 NPL 原子接口）+ 安全防御矩阵、ST7789/SSD1306/GT316/DS3231/RF 频谱感知、modern `virtio-net/blk/gpu`。
 - ✅ **可穿戴 UI 与双脚本引擎**：`ScreenNavigator`、手势拦截、复合控件族、RGB565 定点高斯模糊与跨带毛玻璃背板、UTF-8/4bpp 与 `.afont` 流式字体管线、Lua 5.4.6 + QuickJS ES2023 声明式 UI 动态表盘。
 - ✅ **February 混合 AI 运行时**：端侧规则/规划/三层记忆/SoftBus (`0xFB02` HMAC 验签与防重放) + 外接 OpenAI 兼容 LLM API (`scripts/llm_proxy.py`) + 能力门控高权限系统 Agent (`AgentCap`/`CSpace`/二段确认/`AuditEngine`)。

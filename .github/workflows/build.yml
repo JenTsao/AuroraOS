@@ -551,6 +551,23 @@ jobs:
             reset_kconfig: true
             require_baseline: true
             apt: gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib
+          # New CMSDK boards run in bootstrap mode (same as qemu_rv32_virt):
+          # warnings are reported and uploaded without failing on cross-runner
+          # GCC patch-level noise before a baseline is calibrated on CI.
+          - board: qemu_mps2_an385
+            toolchain: config/toolchain.cmake
+            build_type: Release
+            extra_args: ''
+            reset_kconfig: true
+            require_baseline: false
+            apt: gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib
+          - board: qemu_mps2_an386
+            toolchain: config/toolchain.cmake
+            build_type: Release
+            extra_args: ''
+            reset_kconfig: true
+            require_baseline: false
+            apt: gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib
           - board: nucleo_l031k6
             toolchain: config/toolchain.cmake
             build_type: Release
@@ -1483,6 +1500,209 @@ jobs:
           build_m7/SHA256SUMS
           build_m7/build-manifest.json
 
+  # ═══════════════════════════════════════════════════════════════════
+  # Job 7b-2: Target Build — Cortex-M3 (QEMU MPS2 AN385, CMSDK + Lua VM)
+  # ═══════════════════════════════════════════════════════════════════
+  build-mps2-an385:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+        fetch-depth: 1
+
+    - name: Install ARM toolchain + QEMU
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib qemu-system-arm
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: 'pip'
+
+    - name: Install Python dependencies
+      run: pip3 install kconfiglib pexpect
+
+    - name: Configure CMake
+      run: |
+        mkdir -p build_an385
+        cd build_an385
+        cmake -DBOARD=qemu_mps2_an385 -DCMAKE_TOOLCHAIN_FILE=../config/toolchain.cmake -DCMAKE_BUILD_TYPE=Release ..
+
+    - name: Build firmware
+      run: |
+        cd build_an385
+        make -j$(nproc)
+
+    - name: QEMU serial assertions
+      run: |
+        cd build_an385
+        python3 ../scripts/qemu_log_check.py --target qemu_mps2_an385 \
+          --elf auroraOS.elf --qemu qemu-system-arm \
+          --machine mps2-an385 --cpu cortex-m3 --port 1237 \
+          --strict-send --out ../boot_an385.log
+
+    - name: On-target kernel self-test
+      # Port 1239 avoids clashing with lm3s(1230/1234)/an500(1232/1236)/rv32(1231/1235).
+      run: |
+        cd build_an385
+        python3 ../scripts/hil_runner.py \
+          --machine mps2-an385 --cpu cortex-m3 \
+          --port 1239 --qemu-log ../qemu_selftest_an385.log
+
+    - name: Check firmware size
+      run: |
+        arm-none-eabi-size build_an385/auroraOS.elf
+        python3 scripts/size_budget.py --board qemu_mps2_an385 --elf build_an385/auroraOS.elf --size-cmd arm-none-eabi-size --require-budget
+
+    - name: Generate SHA256SUMS and build manifest
+      env:
+        BOARD_NAME: qemu_mps2_an385
+        BUILD_DIR: build_an385
+        CC_BIN: arm-none-eabi-gcc
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import hashlib, json, os, subprocess
+        from datetime import datetime, timezone
+
+        bdir = os.environ["BUILD_DIR"]
+        elf_path = os.path.join(bdir, "auroraOS.elf")
+        with open(elf_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(bdir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write(digest + "  auroraOS.elf" + chr(10))
+        try:
+            cc_ver = subprocess.check_output(
+                [os.environ["CC_BIN"], "--version"], text=True
+            ).splitlines()[0]
+        except Exception as exc:
+            cc_ver = "unavailable: " + str(exc)
+        manifest = {
+            "board": os.environ["BOARD_NAME"],
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "compiler_version": cc_ver,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "elf_sha256": digest,
+        }
+        with open(os.path.join(bdir, "build-manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.write(chr(10))
+        EOF
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: firmware-cortex-m3-an385
+        path: |
+          build_an385/auroraOS.elf
+          build_an385/SHA256SUMS
+          build_an385/build-manifest.json
+
+  # ═══════════════════════════════════════════════════════════════════
+  # Job 7b-3: Target Build — Cortex-M4 (QEMU MPS2 AN386, cm4 soft-float)
+  # ═══════════════════════════════════════════════════════════════════
+  build-mps2-an386:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+        fetch-depth: 1
+
+    - name: Install ARM toolchain + QEMU
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libnewlib-dev libstdc++-arm-none-eabi-newlib qemu-system-arm
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: 'pip'
+
+    - name: Install Python dependencies
+      run: pip3 install kconfiglib pexpect
+
+    - name: Configure CMake
+      run: |
+        mkdir -p build_an386
+        cd build_an386
+        cmake -DBOARD=qemu_mps2_an386 -DCMAKE_TOOLCHAIN_FILE=../config/toolchain.cmake -DCMAKE_BUILD_TYPE=Release ..
+
+    - name: Build firmware
+      run: |
+        cd build_an386
+        make -j$(nproc)
+
+    - name: QEMU serial assertions
+      run: |
+        cd build_an386
+        python3 ../scripts/qemu_log_check.py --target qemu_mps2_an386 \
+          --elf auroraOS.elf --qemu qemu-system-arm \
+          --machine mps2-an386 --cpu cortex-m4 --port 1238 \
+          --strict-send --out ../boot_an386.log
+
+    - name: On-target kernel self-test
+      run: |
+        cd build_an386
+        python3 ../scripts/hil_runner.py \
+          --machine mps2-an386 --cpu cortex-m4 \
+          --port 1240 --qemu-log ../qemu_selftest_an386.log
+
+    - name: Check firmware size
+      run: |
+        arm-none-eabi-size build_an386/auroraOS.elf
+        python3 scripts/size_budget.py --board qemu_mps2_an386 --elf build_an386/auroraOS.elf --size-cmd arm-none-eabi-size --require-budget
+
+    - name: Generate SHA256SUMS and build manifest
+      env:
+        BOARD_NAME: qemu_mps2_an386
+        BUILD_DIR: build_an386
+        CC_BIN: arm-none-eabi-gcc
+      shell: bash
+      run: |
+        python3 - <<'EOF'
+        import hashlib, json, os, subprocess
+        from datetime import datetime, timezone
+
+        bdir = os.environ["BUILD_DIR"]
+        elf_path = os.path.join(bdir, "auroraOS.elf")
+        with open(elf_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(bdir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write(digest + "  auroraOS.elf" + chr(10))
+        try:
+            cc_ver = subprocess.check_output(
+                [os.environ["CC_BIN"], "--version"], text=True
+            ).splitlines()[0]
+        except Exception as exc:
+            cc_ver = "unavailable: " + str(exc)
+        manifest = {
+            "board": os.environ["BOARD_NAME"],
+            "commit_sha": os.environ.get("GITHUB_SHA", ""),
+            "compiler_version": cc_ver,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "elf_sha256": digest,
+        }
+        with open(os.path.join(bdir, "build-manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.write(chr(10))
+        EOF
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: firmware-cortex-m4-an386
+        path: |
+          build_an386/auroraOS.elf
+          build_an386/SHA256SUMS
+          build_an386/build-manifest.json
+
   # ══════════════════════════════════════════════════════════════════
   # Job 7c: Kconfig overlay matrix
   #
@@ -1614,7 +1834,7 @@ jobs:
   firmware-size:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    needs: [build-lm3s6965, build-rv32, build-m0plus, build-miband8, build-aarch64, build-cortex-m7]
+    needs: [build-lm3s6965, build-rv32, build-m0plus, build-miband8, build-aarch64, build-cortex-m7, build-mps2-an385, build-mps2-an386]
     permissions:
       contents: read
       pull-requests: write
@@ -1698,6 +1918,26 @@ jobs:
           echo "| QEMU MPS2+ AN500 (Cortex-M7) | ${TEXT} | ${DATA} | ${BSS} | ${TOTAL} | 4MB |" >> size_report.md
         fi
 
+        # Cortex-M3 (QEMU MPS2 AN385)
+        if [ -f firmware/firmware-cortex-m3-an385/auroraOS.elf ]; then
+          SIZE=$(arm-none-eabi-size firmware/firmware-cortex-m3-an385/auroraOS.elf | tail -1)
+          TEXT=$(echo $SIZE | awk '{print $1}')
+          DATA=$(echo $SIZE | awk '{print $2}')
+          BSS=$(echo $SIZE | awk '{print $3}')
+          TOTAL=$((TEXT + DATA + BSS))
+          echo "| QEMU MPS2 AN385 (Cortex-M3) | ${TEXT} | ${DATA} | ${BSS} | ${TOTAL} | 4MB |" >> size_report.md
+        fi
+
+        # Cortex-M4 (QEMU MPS2 AN386)
+        if [ -f firmware/firmware-cortex-m4-an386/auroraOS.elf ]; then
+          SIZE=$(arm-none-eabi-size firmware/firmware-cortex-m4-an386/auroraOS.elf | tail -1)
+          TEXT=$(echo $SIZE | awk '{print $1}')
+          DATA=$(echo $SIZE | awk '{print $2}')
+          BSS=$(echo $SIZE | awk '{print $3}')
+          TOTAL=$((TEXT + DATA + BSS))
+          echo "| QEMU MPS2 AN386 (Cortex-M4 soft-float) | ${TEXT} | ${DATA} | ${BSS} | ${TOTAL} | 4MB |" >> size_report.md
+        fi
+
         cat size_report.md
 
     - name: Enforce per-board size budgets
@@ -1726,6 +1966,8 @@ jobs:
         check nucleo_l031k6  firmware/firmware-m0plus/auroraOS.elf    arm-none-eabi-size --require-budget
         check miband8        firmware/firmware-miband8/auroraOS.elf   arm-none-eabi-size --require-budget
         check qemu_mps2_an500 firmware/firmware-cortex-m7/auroraOS.elf arm-none-eabi-size --require-budget
+        check qemu_mps2_an385 firmware/firmware-cortex-m3-an385/auroraOS.elf arm-none-eabi-size --require-budget
+        check qemu_mps2_an386 firmware/firmware-cortex-m4-an386/auroraOS.elf arm-none-eabi-size --require-budget
         # rv32/aarch64 run entirely from RAM with no meaningful cap; the script
         # prints a notice and exits 0 when no budget is configured.
         check qemu_rv32_virt firmware/firmware-rv32/auroraOS.elf      riscv64-unknown-elf-size
@@ -1754,7 +1996,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    needs: [unit-tests, compiler-warnings, compiler-warnings-host, sanitize, tsan, static-analysis, cppcheck, clang-format, fuzzing, compliance-check, arch-layers, gitleaks, build-lm3s6965, build-rv32, build-m0plus, build-miband8, build-aarch64, build-cortex-m7, kconfig-matrix, sdk-template, coverage, firmware-size]
+    needs: [unit-tests, compiler-warnings, compiler-warnings-host, sanitize, tsan, static-analysis, cppcheck, clang-format, fuzzing, compliance-check, arch-layers, gitleaks, build-lm3s6965, build-rv32, build-m0plus, build-miband8, build-aarch64, build-cortex-m7, build-mps2-an385, build-mps2-an386, kconfig-matrix, sdk-template, coverage, firmware-size]
     permissions:
       contents: write
       actions: read
@@ -1788,6 +2030,7 @@ jobs:
         expected_artifacts = [
             "firmware-lm3s6965", "firmware-rv32", "firmware-m0plus",
             "firmware-miband8", "firmware-aarch64", "firmware-cortex-m7",
+            "firmware-cortex-m3-an385", "firmware-cortex-m4-an386",
         ]
         combined_lines = []
         manifests = []
@@ -1836,6 +2079,8 @@ jobs:
           firmware/firmware-miband8/auroraOS.elf
           firmware/firmware-aarch64/auroraOS.elf
           firmware/firmware-cortex-m7/auroraOS.elf
+          firmware/firmware-cortex-m3-an385/auroraOS.elf
+          firmware/firmware-cortex-m4-an386/auroraOS.elf
           SHA256SUMS
           build-manifest.json
         body: |
@@ -1847,6 +2092,8 @@ jobs:
           - **Nucleo-L031K6 (Cortex-M0+)**: `firmware-m0plus/auroraOS.elf` — 64KB Flash
           - **MiBand 8 (Apollo3 M4F)**: `firmware-miband8/auroraOS.elf` — 576KB Flash
           - **QEMU MPS2+ AN500 (Cortex-M7)**: `firmware-cortex-m7/auroraOS.elf` — 4MB Flash
+          - **QEMU MPS2 AN385 (Cortex-M3, CMSDK + Lua)**: `firmware-cortex-m3-an385/auroraOS.elf` — 4MB SSRAM
+          - **QEMU MPS2 AN386 (Cortex-M4 soft-float)**: `firmware-cortex-m4-an386/auroraOS.elf` — 4MB SSRAM
           - **QEMU AArch64 (ARMv8-A)** *(EXPERIMENTAL)*: `firmware-aarch64/auroraOS.elf` — see experimental note below
           - **Checksums & manifests**: `SHA256SUMS` and `build-manifest.json` (per-board files are also inside each firmware artifact)
 

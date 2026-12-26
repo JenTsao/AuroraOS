@@ -28,6 +28,20 @@
       "text": 61440,
       "data": 7168,
       "bss": 44032
+    },
+    "qemu_mps2_an385": {
+      "flash_bytes": 4194304,
+      "ram_bytes": 4194304,
+      "text": 172032,
+      "data": 8192,
+      "bss": 59392
+    },
+    "qemu_mps2_an386": {
+      "flash_bytes": 4194304,
+      "ram_bytes": 4194304,
+      "text": 65536,
+      "data": 7168,
+      "bss": 41984
     }
   }
 }

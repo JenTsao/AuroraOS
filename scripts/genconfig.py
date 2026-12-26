@@ -11,7 +11,8 @@
     python scripts/genconfig.py --board <BOARD> --out <DIR>
 
     --board   目标板标识（lm3s6965-qb / miband8 / qemu_rv32_virt /
-              nucleo_l031k6 / qemu_aarch64_virt / qemu_mps2_an500）。
+              nucleo_l031k6 / qemu_aarch64_virt / qemu_mps2_an500 /
+              qemu_mps2_an385 / qemu_mps2_an386）。
               必须与 CMake -DBOARD= 传入值一致。
     --out     输出目录（一律使用 CMake 构建目录 ${CMAKE_BINARY_DIR}）。
     --config  可选：用户自定义 .config 路径（menuconfig 产物），叠加在板级
@@ -49,6 +50,8 @@ BOARD_SYMBOLS = {
     "nucleo_l031k6": "BOARD_NUCLEO_L031K6",
     "qemu_aarch64_virt": "BOARD_QEMU_AARCH64_VIRT",
     "qemu_mps2_an500": "BOARD_QEMU_MPS2_AN500",
+    "qemu_mps2_an385": "BOARD_QEMU_MPS2_AN385",
+    "qemu_mps2_an386": "BOARD_QEMU_MPS2_AN386",
 }
 
 

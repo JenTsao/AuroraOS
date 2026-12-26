@@ -63,6 +63,14 @@ elseif(BOARD STREQUAL "qemu_mps2_an500")
     set(BOARD_DIR "qemu/mps2-an500")
     set(ARCH_DIR  "arm/cortex-m/cm7")
     set(QEMU_MACH "mps2-an500")
+elseif(BOARD STREQUAL "qemu_mps2_an385")
+    set(BOARD_DIR "qemu/mps2-an385")
+    set(ARCH_DIR  "arm/cortex-m/cm3")
+    set(QEMU_MACH "mps2-an385")
+elseif(BOARD STREQUAL "qemu_mps2_an386")
+    set(BOARD_DIR "qemu/mps2-an386")
+    set(ARCH_DIR  "arm/cortex-m/cm4")
+    set(QEMU_MACH "mps2-an386")
 else()
     message(FATAL_ERROR "Unsupported BOARD: ${BOARD}! Please check boards/ directory.")
 endif()
@@ -154,7 +162,7 @@ if(CONFIG_NETWORKING AND CONFIG_NET_LWIP)
         list(APPEND SOURCES
             net/ble/hal_ble_impl.cpp net/ble/hci/hci_uart_transport.cpp net/ble/nimble_bridge.cpp)
     endif()
-    if(NOT BOARD STREQUAL "qemu_rv32_virt" AND NOT BOARD STREQUAL "miband8" AND NOT BOARD STREQUAL "qemu_aarch64_virt" AND NOT BOARD STREQUAL "qemu_mps2_an500")
+    if(NOT BOARD STREQUAL "qemu_rv32_virt" AND NOT BOARD STREQUAL "miband8" AND NOT BOARD STREQUAL "qemu_aarch64_virt" AND NOT BOARD STREQUAL "qemu_mps2_an500" AND NOT BOARD STREQUAL "qemu_mps2_an385" AND NOT BOARD STREQUAL "qemu_mps2_an386")
         list(APPEND SOURCES
             net/eth_driver.cpp net/packet_capture.cpp adapter/net/ethernetif.cpp drivers/usb/usb_host.cpp
             net/wireless/rtl8187l_monitor.cpp net/wireless/rtl8812au_monitor.cpp net/wireless/wifi_monitor_task.cpp
