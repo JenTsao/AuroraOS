@@ -27,6 +27,7 @@
 | KI-012 | Apollo3 GPIO「F2」 | GPIO `init_pin` 位域编码错误（CFG/PADREG 混淆） | 已按手册重写（未真机验证） |
 | KI-013 | Apollo3 GPIO「F3」 | GPIO 读分组错误（`pin/16` 四组 vs 实际 `pin/32` 两组）及偏移表错误 | 已按手册重写（未真机验证） |
 | KI-014 | 「上真机前置条件」 | Mi Band 8 主控型号（Apollo3 Blue vs Apollo4 Blue Lite）未确认及真机验证阻塞 | 开放阻塞项（硬件待确认） |
+| KI-015 | §KI-015 | QuickJS `alloca` 裸机链接失败与 64KB 小池初始化 OOM 栈溢出递归 | 已修复（含回归测试与本地补丁记录） |
 
 ---
 
@@ -233,3 +234,43 @@ pad 配置字。此外 PADKEY 从未解锁，`PADnFNCSEL` 从未设为 GPIO(0x3)
 2. `GpioPull::PullDown` 与 `GpioMode::Alternate/Analog` 未实现，接口层无错误
    返回值，调用方需自行知悉退化行为。
 3. 尚未真机验证：上拉是否生效、按键读数、输出电平、toggle 并发均需实板确认。
+
+---
+
+<!-- KI-015 -->
+## KI-015. QuickJS `alloca` 链接失败与 64KB 小池初始化 OOM 栈溢出（2026-12-26）
+
+QuickJS 2024-01-13 引入时固件从未真正实例化 `JsMiniProgramEngine`，`--gc-sections`
+丢弃了全部 QuickJS 代码，掩盖了两个 P0 缺陷。一旦固件引用 `JsMiniProgramEngine`：
+
+1. **P0-1 `undefined reference to alloca`（5 处：`quickjs.c` 4 处、`libregexp.c` 1 处）**
+   - 根因：两个源文件调用 `alloca()` 却未 `#include <alloca.h>`（glibc 下由
+     `<stdlib.h>` 隐式声明掩盖）；AuroraOS 编译参数含 `-ffreestanding -fno-builtin`，
+     GCC 不再将 `alloca` 识别为内建，生成外部函数引用，而 newlib libc 不提供 `alloca` 符号。
+   - 修复（遵循 `AGENTS.md` §26 不改 vendored 源码的构建适配层方案）：根 `CMakeLists.txt`
+     与 `tests/CMakeLists.txt` 对 QuickJS C 源设置 `COMPILE_OPTIONS` 强制包含
+     `config/quickjs_compat.h`（有 `<alloca.h>` 则包含，否则回退 `__builtin_alloca`；
+     兼容含 `<alloca.h>` 的 newlib 与不含该头的 MinGW-w64）。
+
+2. **P0-2 64KB 池在 `JS_NewContext` 阶段 OOM 并触发 `build_backtrace` 无限递归栈溢出**
+   - 现象：`JsMiniProgramEngine<65536>::init()` 或裸 `JsHeap<65536>` + `JS_NewContext`
+     在未修复时直接以原生栈溢出崩溃（host Windows 异常码 `0xC00000FD`）。
+   - 根因：`JS_ThrowError2` 分配 Error 对象失败回退 `obj = JS_NULL`（`quickjs.c:6644`），
+     但 `if (add_backtrace)` 在 `else` 外仍调用 `build_backtrace`；`build_backtrace`
+     末尾 `JS_DefinePropertyValue(error_obj, stack, ...)`（`quickjs.c:6610`）对非对象抛
+     `TypeError`，此时外层 `in_out_of_memory` 已复位为 `FALSE`，`add_backtrace` 重新为
+     真，形成 6 帧递归循环直至物理栈击穿。
+   - 修复：
+     - 集成层：`JsHeap` 默认 `PoolSize` 由 65536 改为 131072，新增
+       `JsHeap::kMinPoolSize = 98304`（96KB，实测裸初始化峰值约 70KB、含绑定约 74KB）；
+       `JsMiniProgramEngine::init()` 对 `HeapSize < kMinPoolSize` 安全返回 `false`；
+       `Kconfig` 文案同步更正。
+     - vendored 本地补丁（经用户明确指示「修复 P0」授权修改 `3rdparty/`）：
+       `3rdparty/quickjs/quickjs.c` 中 `build_backtrace` 增加非对象 / `in_out_of_memory`
+       入口检查并在构建期间临时置位 `in_out_of_memory` 抑制嵌套 backtrace，
+       `JS_ThrowError2` 的 `build_backtrace` 调用增加 `JS_TAG_OBJECT` 条件。
+       **升级 QuickJS 版本时必须保留或确认上游已含等价防护（上游注释/代码标记 `AURORA PATCH (KI-015)`）。**
+- 回归测试：`tests/unit/test_quickjs_vm.cpp` 的
+  `SmallPoolBelowMinimumRefusesInitSafely`、
+  `BareRuntimeSmallPoolContextCreationDoesNotRecurseOnOom`（修复前前两者均
+  `0xC00000FD` 栈溢出崩溃）与 `OomPropertyChurnStressIsRecoverable`。

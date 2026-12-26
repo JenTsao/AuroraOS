@@ -6544,7 +6544,20 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
     const char *str1;
     JSObject *p;
     BOOL backtrace_barrier;
-    
+    BOOL saved_in_oom; /* AURORA PATCH (KI-015) */
+
+    /* AURORA PATCH (KI-015): guard against OOM backtrace recursion.
+       When allocation of the Error object fails, JS_ThrowError2 falls back to
+       error_obj = JS_NULL. Calling JS_DefinePropertyValue on a non-object (or
+       OOMing again inside property definition while in_out_of_memory is FALSE)
+       throws a fresh TypeError with add_backtrace = TRUE, re-entering
+       build_backtrace until the native C stack overflows. Refuse non-object
+       targets and suppress nested backtraces for the duration of building. */
+    if (JS_VALUE_GET_TAG(error_obj) != JS_TAG_OBJECT || ctx->rt->in_out_of_memory)
+        return;
+    saved_in_oom = ctx->rt->in_out_of_memory;
+    ctx->rt->in_out_of_memory = TRUE;
+
     js_dbuf_init(ctx, &dbuf);
     if (filename) {
         dbuf_printf(&dbuf, "    at %s", filename);
@@ -6609,6 +6622,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
     dbuf_free(&dbuf);
     JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, str,
                            JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    ctx->rt->in_out_of_memory = saved_in_oom; /* AURORA PATCH (KI-015) */
 }
 
 /* Note: it is important that no exception is returned by this function */
@@ -6647,7 +6661,7 @@ static JSValue JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num,
                                JS_NewString(ctx, buf),
                                JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     }
-    if (add_backtrace) {
+    if (add_backtrace && JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) { /* AURORA PATCH (KI-015) */
         build_backtrace(ctx, obj, NULL, 0, 0);
     }
     ret = JS_Throw(ctx, obj);

@@ -54,6 +54,10 @@ set(QUICKJS_SOURCES
     "${AURORA_ROOT}/3rdparty/quickjs/libregexp.c"
     "${AURORA_ROOT}/3rdparty/quickjs/libunicode.c"
 )
+# KI-015 (P0): keep host/test/fuzzer QuickJS compilation aligned with firmware
+# (force-include config/quickjs_compat.h for alloca() callers).
+set_source_files_properties(${QUICKJS_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-include;${AURORA_ROOT}/config/quickjs_compat.h")
 
 set(AURORA_SOURCES_UNDER_TEST
     ${QUICKJS_SOURCES}

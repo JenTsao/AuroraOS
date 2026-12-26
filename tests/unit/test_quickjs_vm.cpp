@@ -269,3 +269,75 @@ TEST_F(QuickJsVmTest, EngineRecoversAfterBudgetInterruption) {
     engine.set_instruction_budget(500000);
     EXPECT_TRUE(engine.load_app("var recovered = 42;"));
 }
+
+TEST_F(QuickJsVmTest, SmallPoolBelowMinimumRefusesInitSafely) {
+    // KI-015：64KB 池无法完成 JS_NewContext 及 aurora.ui 原生绑定初始化。
+    // 引擎层必须在创建 JSContext 前安全拒绝，而不是在初始化期 OOM 崩溃。
+    JsMiniProgramEngine<65536> engine;
+    EXPECT_FALSE(engine.init());
+    EXPECT_EQ(engine.get_context(), nullptr);
+    EXPECT_FALSE(engine.load_app("var x = 1;"));
+    engine.teardown();
+
+    // 默认 JsHeap 模板参数必须与推荐安全容量（128KB）一致
+    JsHeap<> default_pool;
+    EXPECT_EQ(default_pool.get_total_memory(), 131072u);
+}
+
+TEST_F(QuickJsVmTest, BareRuntimeSmallPoolContextCreationDoesNotRecurseOnOom) {
+    // KI-015 根因回归：绕过 JsMiniProgramEngine 的池容量保护，直接用
+    // JsHeap<65536> + JS_NewRuntime2 创建 JSContext。
+    // 修复前初始化期 OOM 时 JS_ThrowError2 回退 obj=JS_NULL 后仍执行
+    // build_backtrace，对非对象 error_obj 定义属性抛 TypeError，重新进入
+    // build_backtrace 形成 6 帧无限递归，最终触发宿主原生栈溢出崩溃。
+    // 修复后必须存活并干净返回/释放（实测修复后 64KB 裸池可完成上下文创建），
+    // 且分配器记账不越界。
+    JsHeap<65536> heap;
+    JSMallocFunctions mf = JsHeap<65536>::get_malloc_functions();
+    JSRuntime* rt = JS_NewRuntime2(&mf, &heap);
+    ASSERT_NE(rt, nullptr);
+    JS_SetMemoryLimit(rt, 65536);
+    JS_SetGCThreshold(rt, 32768);
+
+    JSContext* ctx = JS_NewContext(rt);
+    if (ctx) {
+        // 64KB 属于欠容量池，QuickJS 的 void intrinsic 初始化失败后 JS_NewContext
+        // 可能仍返回带未决异常的部分上下文；此处只要求求值调用本身不引发宿主崩溃。
+        JSValue v = JS_Eval(ctx, "1 + 1", 5, "<p>", JS_EVAL_TYPE_GLOBAL);
+        JS_FreeValue(ctx, v);
+        JS_FreeContext(ctx);
+    }
+    JS_FreeRuntime(rt);
+    EXPECT_LE(heap.get_used_memory(), heap.get_total_memory());
+    EXPECT_LE(heap.get_free_memory(), heap.get_total_memory());
+}
+
+TEST_F(QuickJsVmTest, OomPropertyChurnStressIsRecoverable) {
+    // KI-015 补充覆盖：在默认 128KB 池上制造对象 shape / 属性定义 / 异常回溯的
+    // 高频内存压力（覆盖属性分配失败与 TypeError 路径），要求不触发栈溢出且可恢复。
+    JsMiniProgramEngine<131072> engine;
+    ASSERT_TRUE(engine.init());
+    engine.set_instruction_budget(0);
+
+    const char* churn = R"(
+        for (let round = 0; round < 20; round++) {
+            let objs = [];
+            try {
+                for (let i = 0; i < 2000; i++) {
+                    objs.push({a: i, b: "key_" + i, c: [i, i + 1, i + 2]});
+                    objs[i]["dyn" + i] = i;
+                }
+            } catch (e) {
+                // 触发带 backtrace 的属性访问/类型异常路径
+                try { Object.defineProperty(e, "extra_" + round, { value: 1 }); } catch (e2) {}
+            }
+            objs = null;
+        }
+        var survived_churn = true;
+    )";
+    engine.load_app(churn);
+
+    // 清除可能触发的熔断计数后，引擎仍可正常求值
+    engine.reset_script_fault();
+    EXPECT_TRUE(engine.load_app("var ping_after_churn = 40 + 2;"));
+}

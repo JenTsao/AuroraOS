@@ -297,6 +297,13 @@ public:
         teardown();
         js_heap_.reset();
 
+        // KI-015：小池（如 64KB）会在 JS_NewContext 阶段耗尽内存并 OOM。
+        // 在触碰 QuickJS 之前安全拒绝，init() 返回 false 且不留下半初始化状态。
+        if constexpr (HeapSize < JsHeap<HeapSize>::kMinPoolSize) {
+            uart_log("[JS Engine] JsHeap pool below 96KB minimum, refusing unsafe init");
+            return false;
+        }
+
         JSMallocFunctions mf = JsHeap<HeapSize>::get_malloc_functions();
         rt_ = JS_NewRuntime2(&mf, &js_heap_);
         if (!rt_) {

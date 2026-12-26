@@ -343,7 +343,8 @@ config QUICKJS_ENGINE
     default n
     help
       Enable the QuickJS JavaScript engine for wearable mini-programs.
-      Allocates an isolated 64KB-128KB JsHeap pool to execute ES2020 JavaScript.
+      Allocates an isolated JsHeap pool (default 128KB, minimum safe size 96KB)
+      to execute ES2020 JavaScript. Pools below 96KB are rejected by init().
 
 endmenu
 

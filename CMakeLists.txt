@@ -190,10 +190,20 @@ if(CONFIG_LUA_VM AND NOT BOARD STREQUAL "miband8")
 endif()
 
 if(CONFIG_QUICKJS_ENGINE)
-    list(APPEND SOURCES
+    set(QUICKJS_ENGINE_SOURCES
         3rdparty/quickjs/quickjs.c 3rdparty/quickjs/libbf.c
         3rdparty/quickjs/cutils.c 3rdparty/quickjs/libregexp.c
         3rdparty/quickjs/libunicode.c)
+    list(APPEND SOURCES ${QUICKJS_ENGINE_SOURCES})
+    # KI-015 (P0): QuickJS 2024-01-13 (quickjs.c / libregexp.c) calls alloca()
+    # without including <alloca.h>. With -ffreestanding -fno-builtin GCC no
+    # longer treats alloca as a builtin, producing an undefined external
+    # `alloca` symbol that newlib does not provide once QuickJS is linked.
+    # Fix at the build adapter layer (per AGENTS.md §26, vendored sources
+    # untouched): force-include config/quickjs_compat.h (provides <alloca.h>
+    # or __builtin_alloca fallback) for QuickJS C sources only.
+    set_source_files_properties(${QUICKJS_ENGINE_SOURCES}
+        PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/config/quickjs_compat.h")
 endif()
 
 # Optional 3rdparty NimBLE port for targets with BLE

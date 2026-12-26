@@ -12,7 +12,7 @@ extern "C" {
 }
 
 // =============================================================================
-// JsHeap — QuickJS 专属隔离内存池 (64KB ~ 128KB)
+// JsHeap — QuickJS 专属隔离内存池 (默认 128KB；最小安全容量 96KB)
 //
 // 核心设计目标：
 //   1. 彻底切断 QuickJS GC 与对象分配对内核堆 (KernelHeap) 的碎片化污染；
@@ -24,7 +24,7 @@ extern "C" {
 //   5. 导出 JSMallocFunctions 结构，直接对接 JS_NewRuntime2。
 // =============================================================================
 
-template <size_t PoolSize = 65536> class JsHeap {
+template <size_t PoolSize = 131072> class JsHeap {
 private:
     static constexpr uint32_t FLAG_FREE = 0x01u;
     static constexpr uint32_t FLAG_PREV_FREE = 0x02u;
@@ -204,6 +204,10 @@ private:
     }
 
 public:
+    // KI-015：实测裸 JS_NewContext 峰值约 70KB，加 aurora/aurora.ui 绑定后
+    // 初始化 used 约 74KB；低于 96KB 的池在初始化期即可能 OOM，不安全。
+    static constexpr size_t kMinPoolSize = 98304;
+
     JsHeap() {
         reset();
     }
