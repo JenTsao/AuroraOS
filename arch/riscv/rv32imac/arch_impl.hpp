@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "board.h"
 
+extern "C" volatile uint32_t g_rv32_in_trap;
+
 namespace Arch {
 constexpr uintptr_t CLINT_BASE = BOARD_CLINT_BASE;
 constexpr uintptr_t CLINT_MSIP = CLINT_BASE + 0x0000;
@@ -31,6 +33,12 @@ inline uint32_t irq_save() {
 
 inline void irq_restore(uint32_t flags) {
     __asm__ volatile("csrw mstatus, %0" : : "r"(flags) : "memory");
+}
+
+#define ARCH_HAS_IN_INTERRUPT 1
+
+inline bool in_interrupt() noexcept {
+    return g_rv32_in_trap != 0u;
 }
 
 inline void wait_for_interrupt() {

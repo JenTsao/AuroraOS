@@ -31,9 +31,12 @@
 #include "../../kernel/core/mutex.hpp"
 #include "../../kernel/core/semaphore.hpp"
 #include "../../kernel/core/msg_queue.hpp"
+#include "../../kernel/core/sync_primitives.hpp"
 #include "../../kernel/core/process_timer.hpp"
 #include "../../kernel/core/posix.hpp"
 #include "../../kernel/core/audit.hpp"
+#include "../../kernel/core/ota.hpp"
+#include "../../kernel/core/watchdog_manager.hpp"
 #include "../../kernel/core/power/wake_lock_registry.hpp"
 #include "../../kernel/interrupt/irq.hpp"
 #include "../../kernel/interrupt/timer.hpp"
@@ -928,4 +931,223 @@ TEST(KernelBugfixTest, MemoryPoolIsrSafeUsageAccounting) {
     pool.deallocate(b);
     EXPECT_EQ(pool.get_used_count(), 0u);
     EXPECT_EQ(pool.get_free_count(), 4u);
+}
+
+// -----------------------------------------------------------------------------
+// 11. P2 Fixes (SYS_IPC_NOTIFY, SYS_DEV_CLOSE, EventFlags/CondVar/RWLock,
+//     MessageQueue, ProcessTimer safety, Watchdog starvation, Audit, OTA)
+// -----------------------------------------------------------------------------
+TEST(KernelBugfixTest, SysIpcNotifyAndSysDevCloseDispatch) {
+    Scheduler::instance().init();
+    SyscallDispatcher::init();
+    DeviceRegistry::instance().clear();
+
+    TaskControlBlock* sender = make_test_task(TaskPriority::Normal, TaskPrivilege::User, 12);
+    TaskControlBlock* target = make_test_task(TaskPriority::Normal, TaskPrivilege::User, 12);
+    ASSERT_NE(sender, nullptr);
+    ASSERT_NE(target, nullptr);
+
+    // Put target into Blocked_On_Notify (no endpoint)
+    Scheduler::instance().set_task_state(target->scheduler.id, TaskState::Blocked_On_Notify);
+
+    // 1. Unprivileged sender without Thread Write cap cannot notify target
+    g_current_tcb_ptr = sender;
+    InterruptFrame nf{};
+    nf.arg0 = target->scheduler.id;
+    nf.arg1 = 0x5Au;
+    SyscallDispatcher::dispatch(&nf, SYS_IPC_NOTIFY);
+    EXPECT_EQ(nf.arg0, static_cast<uint32_t>(-1));
+    EXPECT_EQ(target->scheduler.state, TaskState::Blocked_On_Notify);
+
+    // 2. With Thread Write capability, SYS_IPC_NOTIFY wakes target and delivers bits
+    ASSERT_TRUE(CSpace::cap_insert(sender, 0, Capability{CapType::Thread, {true, true, false, 0}, 0, target}));
+    nf.arg0 = target->scheduler.id;
+    nf.arg1 = 0x5Au;
+    SyscallDispatcher::dispatch(&nf, SYS_IPC_NOTIFY);
+    EXPECT_EQ(nf.arg0, 0u);
+    EXPECT_EQ(target->scheduler.state, TaskState::Ready);
+    EXPECT_TRUE(target->ipc.notify_pending);
+    EXPECT_EQ(target->ipc.notify_value, 0x5Au);
+
+    // 3. SYS_DEV_CLOSE closes device capability and frees CSpace slot
+    static DummyDevice p2_dev("p2dev0");
+    ASSERT_TRUE(DeviceRegistry::instance().register_device(&p2_dev, CAP_RIGHT_READ | CAP_RIGHT_WRITE));
+    ASSERT_EQ(DeviceRegistry::instance().open_device(sender, "p2dev0", 3, CAP_RIGHT_READ), 0);
+    ASSERT_NE(CSpace::cap_lookup(sender, 3), nullptr);
+
+    InterruptFrame cf{};
+    cf.arg0 = 3;
+    SyscallDispatcher::dispatch(&cf, SYS_DEV_CLOSE);
+    EXPECT_EQ(cf.arg0, 0u);
+    EXPECT_EQ(CSpace::cap_lookup(sender, 3), nullptr);
+
+    DeviceRegistry::instance().unregister_device("p2dev0");
+    g_current_tcb_ptr = nullptr;
+}
+
+TEST(KernelBugfixTest, SyncPrimitivesEventFlagsRWLockAndCondVar) {
+    Scheduler::instance().init();
+    TaskControlBlock* t = make_test_task(TaskPriority::Normal);
+    ASSERT_NE(t, nullptr);
+    g_current_tcb_ptr = t;
+
+    // EventFlags: wait_any / wait_all / clear_on_exit / timeout=0
+    EventFlags ef;
+    EXPECT_EQ(ef.wait_any(0x03u, 0u), 0u);
+    ef.set(0x01u);
+    EXPECT_EQ(ef.wait_all(0x03u, 0u), 0u);
+    EXPECT_EQ(ef.wait_any(0x03u, 0u, false), 0x01u);
+    EXPECT_EQ(ef.get(), 0x01u);
+    ef.set(0x02u);
+    EXPECT_EQ(ef.wait_all(0x03u, 0u, true), 0x03u);
+    EXPECT_EQ(ef.get(), 0u);
+
+    // RWLock: concurrent readers + exclusive writer
+    RWLock rw;
+    ASSERT_TRUE(rw.read_lock(0u));
+    ASSERT_TRUE(rw.read_lock(0u));
+    EXPECT_EQ(rw.get_active_readers(), 2u);
+    EXPECT_FALSE(rw.write_lock(0u)); // Writer blocked while readers active
+    rw.read_unlock();
+    rw.read_unlock();
+    EXPECT_EQ(rw.get_active_readers(), 0u);
+
+    {
+        WriteLockGuard wg(rw);
+        EXPECT_TRUE(rw.is_write_locked());
+        EXPECT_FALSE(rw.read_lock(0u)); // Reader blocked while writer active
+    }
+    EXPECT_FALSE(rw.is_write_locked());
+    {
+        ReadLockGuard rg(rw);
+        EXPECT_EQ(rw.get_active_readers(), 1u);
+    }
+    EXPECT_EQ(rw.get_active_readers(), 0u);
+
+    // CondVar: notify_one wakes suspended waiter
+    CondVar cv;
+    TaskControlBlock* waiter = make_test_task(TaskPriority::Normal);
+    ASSERT_NE(waiter, nullptr);
+    cv.wait_queue_.enqueue(waiter);
+    Scheduler::instance().set_task_state(waiter->scheduler.id, TaskState::Suspended);
+    cv.notify_one(/*in_isr=*/true);
+    EXPECT_EQ(waiter->scheduler.state, TaskState::Ready);
+    g_current_tcb_ptr = nullptr;
+}
+
+TEST(KernelBugfixTest, MessageQueueExplicitBoolPushPopAndTimeout) {
+    Scheduler::instance().init();
+    MessageQueue<int, 2> q;
+    q.init();
+    g_current_tcb_ptr = nullptr; // Non-blocking failure path when scheduler inactive
+
+    EXPECT_TRUE(q.push(0));
+    EXPECT_TRUE(q.push(42));
+    EXPECT_FALSE(q.push(99)); // Full: returns false instead of silently dropping
+
+    int out = -1;
+    ASSERT_TRUE(q.pop(out));
+    EXPECT_EQ(out, 0); // Distinguishes valid 0 from empty failure
+    ASSERT_TRUE(q.pop(out));
+    EXPECT_EQ(out, 42);
+    EXPECT_FALSE(q.pop(out));
+}
+
+TEST(KernelBugfixTest, ProcessTimerNotifyProtectsWaitQueueAndResetsRefCount) {
+    Scheduler::instance().init();
+    ProcessTimerManager::instance().init();
+    TimerManager::instance().current_tick_ = 0;
+
+    TaskControlBlock* t = make_test_task(TaskPriority::Normal);
+    ASSERT_NE(t, nullptr);
+
+    // Task is sleeping in sleep_ms() with sleep_ticks = 100
+    t->scheduler.sleep_ticks = 100;
+    Scheduler::instance().set_task_state(t->scheduler.id, TaskState::Sleeping);
+
+    ProcessTimerDesc desc{};
+    desc.flags = TimerFlags::OneShot | TimerFlags::Relative | TimerFlags::NotifyEvent;
+    desc.initial_delay_ms = 2;
+    desc.notify_param = 0x10u;
+    int tid = ProcessTimerManager::instance().create_timer(t, &desc);
+    ASSERT_GE(tid, 0);
+
+    TimerManager::instance().on_tick();
+    TimerManager::instance().on_tick();
+    // Notify value delivered, but Sleeping task's sleep_ms() was NOT hijacked
+    EXPECT_EQ(t->ipc.notify_value, 0x10u);
+    EXPECT_EQ(t->scheduler.state, TaskState::Sleeping);
+    EXPECT_EQ(t->scheduler.sleep_ticks, 100u);
+
+    // Slot reuse resets ref_count_ to 1 even after a prior cap release dropped it to 0
+    ProcessTimer* pt = &ProcessTimerManager::instance().timers_[tid];
+    pt->release();
+    EXPECT_EQ(pt->get_ref_count(), 0u);
+    int tid2 = ProcessTimerManager::instance().create_timer(t, &desc);
+    ASSERT_EQ(tid2, tid);
+    EXPECT_EQ(ProcessTimerManager::instance().timers_[tid2].get_ref_count(), 1u);
+}
+
+TEST(KernelBugfixTest, WatchdogStarvationThresholdAuditMappingAndOtaAntiRollback) {
+    class MockWdt : public WatchdogDriver {
+    public:
+        int kicks = 0;
+        bool init(uint32_t, WatchdogMode = WatchdogMode::Reset) override {
+            return true;
+        }
+        void kick() override {
+            ++kicks;
+        }
+        void disable() override {}
+        uint32_t get_remaining() const override {
+            return 0u;
+        }
+    } wdt;
+
+    auto& wm = WatchdogManager::instance();
+    wm.init(&wdt, 10); // 80% threshold = 8 consecutive busy ticks
+
+    // 7 busy ticks still kick
+    for (int i = 0; i < 7; ++i) {
+        wm.on_schedule(8);
+    }
+    EXPECT_EQ(wdt.kicks, 7);
+
+    // 8th and 9th busy ticks exceed threshold -> stop kicking so WDT resets starved system
+    wm.on_schedule(8);
+    wm.on_schedule(8);
+    EXPECT_EQ(wdt.kicks, 7);
+
+    // Idle task running (prio 0) resets starvation counter and resumes kicking
+    wm.on_schedule(0);
+    EXPECT_EQ(wdt.kicks, 8);
+    wm.init(nullptr, 0);
+
+    // AuditEngine SVC mapping & socket connect port preservation
+    auto& audit = AuditEngine::instance();
+    audit.clear_rules();
+    auto last_entry = [&]() -> const AuditEntry& {
+        return audit.ring_buffer_[(audit.write_count_ - 1u) % AuditEngine::kRingCapacity];
+    };
+
+    audit.record_svc(SYS_CAP_MINT, 0);
+    EXPECT_EQ(last_entry().event, static_cast<uint8_t>(AuditEvent::SysCapMint));
+
+    audit.record_svc(SYS_CAP_DERIVE, 0);
+    EXPECT_EQ(last_entry().event, static_cast<uint8_t>(AuditEvent::SysCapDerive));
+
+    audit.record_svc(SYS_DEV_CLOSE, 0);
+    EXPECT_EQ(last_entry().event, static_cast<uint8_t>(AuditEvent::SysDev));
+
+    audit.record_socket_connect(3, 0x7F000001u, 443u);
+    EXPECT_EQ(last_entry().arg0, 443u);
+    EXPECT_EQ(last_entry().arg1, 0x7F000001u);
+
+    // OtaManager anti-rollback version check
+    aurora::OtaManager ota;
+    ota.set_min_version(5u);
+    EXPECT_EQ(ota.get_min_version(), 5u);
+    EXPECT_FALSE(ota.check_anti_rollback(4u));
+    EXPECT_TRUE(ota.check_anti_rollback(5u));
+    EXPECT_TRUE(ota.check_anti_rollback(6u));
 }

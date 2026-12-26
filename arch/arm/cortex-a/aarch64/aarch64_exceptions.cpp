@@ -13,6 +13,7 @@ using auroraos::kernel::gic::GicV2;
 
 extern "C" {
 volatile uint32_t g_aarch64_in_exception = 0;
+volatile uint32_t g_aarch64_in_irq = 0;
 void SysTick_Handler();
 void SVC_Handler_C(InterruptFrame* frame);
 }
@@ -50,6 +51,7 @@ InterruptFrame* complete_context_switch(InterruptFrame* fallback) {
 
 extern "C" InterruptFrame* irq_handler_c(InterruptFrame* frame) {
     g_aarch64_in_exception = 1;
+    g_aarch64_in_irq = 1;
     if (g_current_tcb_ptr) {
         g_current_tcb_ptr->stack_ptr = reinterpret_cast<uint32_t*>(frame);
     }
@@ -59,6 +61,7 @@ extern "C" InterruptFrame* irq_handler_c(InterruptFrame* frame) {
 
     // ARM GICv2 §3.2.5: 中断号 >= 1020（如 1023）为伪中断，禁止写 GICC_EOIR
     if (int_id >= 1020u) {
+        g_aarch64_in_irq = 0;
         g_aarch64_in_exception = 0;
         return frame;
     }
@@ -76,6 +79,7 @@ extern "C" InterruptFrame* irq_handler_c(InterruptFrame* frame) {
 
     InterruptFrame* next_frame = complete_context_switch(frame);
     GicV2::end_of_interrupt(raw_iar);
+    g_aarch64_in_irq = 0;
     g_aarch64_in_exception = 0;
     return next_frame;
 }

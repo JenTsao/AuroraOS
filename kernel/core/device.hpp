@@ -180,7 +180,6 @@ private:
     DeviceRegistry(const DeviceRegistry&) = delete;
     DeviceRegistry& operator=(const DeviceRegistry&) = delete;
 
-    mutable Mutex registry_mutex_;
     DeviceEntry entries_[MAX_DEVICES];
     size_t device_count_;
 };

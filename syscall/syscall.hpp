@@ -34,12 +34,13 @@ constexpr uint8_t SYS_TIMER_STOP = 0x1A;
 constexpr uint8_t SYS_TIMER_DELETE = 0x1B;
 constexpr uint8_t SYS_TIMER_GET_TIME = 0x1C;
 
-// 设备能力对象管理与调用 (0x20 - 0x24)
+// 设备能力对象管理与调用 (0x20 - 0x25)
 constexpr uint8_t SYS_DEV_OPEN = 0x20;
 constexpr uint8_t SYS_DEV_READ = 0x21;
 constexpr uint8_t SYS_DEV_WRITE = 0x22;
 constexpr uint8_t SYS_DEV_IOCTL = 0x23;
 constexpr uint8_t SYS_DEV_REGISTER = 0x24;
+constexpr uint8_t SYS_DEV_CLOSE = 0x25;
 
 // 定义用户态接口
 #ifdef __cplusplus
@@ -914,6 +915,82 @@ inline int sys_timer_get_time(uint32_t timer_id, uint32_t* out_remaining_ms) {
                      : "=r"(ret)
                      : "r"(timer_id), "r"(out_remaining_ms), "i"(SYS_TIMER_GET_TIME)
                      : "r0", "r1", "memory");
+    return ret;
+#endif
+}
+
+inline int sys_ipc_notify(uint32_t target_task_id, uint32_t bits) {
+#if defined(__x86_64__) || defined(__i386__) || defined(_WIN32)
+    (void)target_task_id;
+    (void)bits;
+    return 0;
+#elif defined(ARCH_RISCV32)
+    int ret;
+    __asm__ volatile("mv a0, %1\n\t"
+                     "mv a1, %2\n\t"
+                     "li a7, %3\n\t"
+                     "ecall\n\t"
+                     "mv %0, a0\n\t"
+                     : "=r"(ret)
+                     : "r"(target_task_id), "r"(bits), "i"(SYS_IPC_NOTIFY)
+                     : "a0", "a1", "a7", "memory");
+    return ret;
+#elif defined(ARCH_AARCH64) || defined(__aarch64__)
+    int ret;
+    __asm__ volatile("mov x0, %1\n\t"
+                     "mov x1, %2\n\t"
+                     "mov x8, %3\n\t"
+                     "svc #0\n\t"
+                     "mov %0, w0\n\t"
+                     : "=r"(ret)
+                     : "r"(static_cast<uint64_t>(target_task_id)), "r"(static_cast<uint64_t>(bits)), "i"(SYS_IPC_NOTIFY)
+                     : "x0", "x1", "x8", "memory");
+    return ret;
+#else
+    int ret;
+    __asm__ volatile("mov r0, %1\n\t"
+                     "mov r1, %2\n\t"
+                     "svc %3\n\t"
+                     "mov %0, r0\n\t"
+                     : "=r"(ret)
+                     : "r"(target_task_id), "r"(bits), "i"(SYS_IPC_NOTIFY)
+                     : "r0", "r1", "memory");
+    return ret;
+#endif
+}
+
+inline int sys_device_close(uint32_t cap_slot) {
+#if defined(__x86_64__) || defined(__i386__) || defined(_WIN32)
+    (void)cap_slot;
+    return 0;
+#elif defined(ARCH_RISCV32)
+    int ret;
+    __asm__ volatile("mv a0, %1\n\t"
+                     "li a7, %2\n\t"
+                     "ecall\n\t"
+                     "mv %0, a0\n\t"
+                     : "=r"(ret)
+                     : "r"(cap_slot), "i"(SYS_DEV_CLOSE)
+                     : "a0", "a7", "memory");
+    return ret;
+#elif defined(ARCH_AARCH64) || defined(__aarch64__)
+    int ret;
+    __asm__ volatile("mov x0, %1\n\t"
+                     "mov x8, %2\n\t"
+                     "svc #0\n\t"
+                     "mov %0, w0\n\t"
+                     : "=r"(ret)
+                     : "r"(static_cast<uint64_t>(cap_slot)), "i"(SYS_DEV_CLOSE)
+                     : "x0", "x8", "memory");
+    return ret;
+#else
+    int ret;
+    __asm__ volatile("mov r0, %1\n\t"
+                     "svc %2\n\t"
+                     "mov %0, r0\n\t"
+                     : "=r"(ret)
+                     : "r"(cap_slot), "i"(SYS_DEV_CLOSE)
+                     : "r0", "memory");
     return ret;
 #endif
 }

@@ -152,4 +152,13 @@ inline void icache_invalidate() noexcept {}
 } // namespace Arch
 #endif
 
+#ifndef ARCH_HAS_IN_INTERRUPT
+namespace Arch {
+// 检测当前是否处于硬件中断/异常上下文（Cortex-M IPSR != 0 / AArch64 / RV32）
+inline bool in_interrupt() noexcept {
+    return false;
+}
+} // namespace Arch
+#endif
+
 #endif // ARCH_API_HPP

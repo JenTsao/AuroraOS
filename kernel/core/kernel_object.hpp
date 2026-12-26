@@ -54,6 +54,13 @@ public:
         return type_;
     }
 
+    // 供静态对象池（如 ProcessTimerManager）复用已释放槽位时重置引用计数
+    void reset_ref_count(uint32_t value = 1u) noexcept {
+        uint32_t primask = Arch::irq_save();
+        ref_count_ = value;
+        Arch::irq_restore(primask);
+    }
+
 protected:
     virtual void destroy() {
         // Default destroy does nothing. Subclasses should override if they need

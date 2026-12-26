@@ -2,6 +2,7 @@
 #include "syscall_validator.hpp"
 #include "syscall_ipc.hpp"
 #include "../task/task.hpp"
+#include "../task/task_notify.hpp"
 #include "cspace.hpp"
 #include "audit.hpp"
 #include "../task/wait_queue.hpp"
@@ -84,6 +85,9 @@ void SyscallDispatcher::dispatch(InterruptFrame* frame, uint8_t svc_number) {
     case SYS_IPC_REPLY:
         handle_ipc_reply(frame);
         break;
+    case SYS_IPC_NOTIFY:
+        handle_ipc_notify(frame);
+        break;
     case SYS_DEV_OPEN:
         handle_dev_open(frame);
         break;
@@ -98,6 +102,9 @@ void SyscallDispatcher::dispatch(InterruptFrame* frame, uint8_t svc_number) {
         break;
     case SYS_DEV_REGISTER:
         handle_dev_register(frame);
+        break;
+    case SYS_DEV_CLOSE:
+        handle_dev_close(frame);
         break;
     default:
         handle_unknown(frame);
@@ -561,6 +568,48 @@ void SyscallDispatcher::handle_ipc_reply(InterruptFrame* frame) {
     frame->arg0 = static_cast<uint32_t>(res);
 }
 
+void SyscallDispatcher::handle_ipc_notify(InterruptFrame* frame) {
+    AUDIT_HOOK_SVC(SYS_IPC_NOTIFY, 0);
+    TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+    if (!cur) {
+        frame->arg0 = static_cast<uint32_t>(-1);
+        return;
+    }
+    const uint32_t target_id = frame->arg0;
+    const uint32_t bits = frame->arg1;
+    if (bits == 0u) {
+        frame->arg0 = static_cast<uint32_t>(-1);
+        return;
+    }
+    if (target_id == 0u && cur->privilege != static_cast<uint32_t>(TaskPrivilege::Kernel)) {
+        frame->arg0 = static_cast<uint32_t>(-1);
+        return;
+    }
+    TaskControlBlock* target = Scheduler::instance().get_task_by_id(target_id);
+    if (!target || target->scheduler.state == TaskState::Terminated ||
+        target->scheduler.state == TaskState::Unallocated) {
+        frame->arg0 = static_cast<uint32_t>(-1);
+        return;
+    }
+    // 非特权任务通知其它任务时必须持有目标的 Thread 写能力（与 SYS_KILL 对齐）
+    if (target != cur && cur->privilege != static_cast<uint32_t>(TaskPrivilege::Kernel)) {
+        bool has_cap = false;
+        for (int i = 0; i < MAX_CSPACE_SLOTS; ++i) {
+            const Capability* cap = CSpace::cap_lookup(cur, i);
+            if (cap && cap->type == CapType::Thread && cap->rights.write && cap->object == target) {
+                has_cap = true;
+                break;
+            }
+        }
+        if (!has_cap) {
+            frame->arg0 = static_cast<uint32_t>(-1);
+            return;
+        }
+    }
+    const bool ok = TaskNotify::give(target_id, bits);
+    frame->arg0 = ok ? 0u : static_cast<uint32_t>(-1);
+}
+
 void SyscallDispatcher::handle_dev_open(InterruptFrame* frame) {
     AUDIT_HOOK_SVC(SYS_DEV_OPEN, 0);
     TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
@@ -715,6 +764,18 @@ void SyscallDispatcher::handle_dev_register(InterruptFrame* frame) {
 
     bool ok = DeviceRegistry::instance().register_device(dev, rights);
     frame->arg0 = ok ? 0 : static_cast<uint32_t>(-1);
+}
+
+void SyscallDispatcher::handle_dev_close(InterruptFrame* frame) {
+    AUDIT_HOOK_SVC(SYS_DEV_CLOSE, 0);
+    TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+    if (!cur) {
+        frame->arg0 = static_cast<uint32_t>(-1);
+        return;
+    }
+    const uint32_t cap_slot = frame->arg0;
+    const int res = DeviceRegistry::instance().device_close(cur, cap_slot);
+    frame->arg0 = static_cast<uint32_t>(res);
 }
 
 void SyscallDispatcher::handle_get_time(InterruptFrame* frame) {

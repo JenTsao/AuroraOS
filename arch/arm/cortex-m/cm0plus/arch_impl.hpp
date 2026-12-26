@@ -70,6 +70,15 @@ inline void irq_restore(uint32_t flags) {
     __asm__ volatile("msr primask, %0 \n\t" : : "r"(flags) : "memory");
 }
 
+#define ARCH_HAS_IN_INTERRUPT 1
+
+inline bool in_interrupt() noexcept {
+    uint32_t ipsr = 0;
+    __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
+    const uint32_t exc = ipsr & 0x3Fu;
+    return (exc != 0u) && (exc != 11u);
+}
+
 inline void wait_for_interrupt() {
     __asm__ volatile("wfi" : : : "memory");
 }

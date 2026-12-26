@@ -57,6 +57,11 @@ enum class AuditEvent : uint8_t {
     SysIpcRecv = 32,   // SYS_IPC_RECEIVE
     SysIpcReply = 33,  // SYS_IPC_REPLY
     SysUnknown = 34,   // 未知 SVC（潜在攻击探测）
+    SysGetTime = 35,   // SYS_GET_TIME
+    SysExit = 36,      // SYS_EXIT
+    SysIpcNotify = 37, // SYS_IPC_NOTIFY
+    SysTimer = 38,     // SYS_TIMER_*
+    SysDev = 39,       // SYS_DEV_*
 
     // 审计规则告警
     AuditAlert = 40,    // 规则引擎产生的告警
@@ -107,7 +112,11 @@ public:
             return 0;
         }
 
-        const uint32_t total = *count_;
+        uint32_t total = 0;
+        {
+            IrqGuard guard;
+            total = *count_;
+        }
         const uint32_t cap = static_cast<uint32_t>(capacity_);
         const uint32_t readable = (total > cap) ? cap : total;
         if (static_cast<uint32_t>(offset) >= readable) {
@@ -134,11 +143,16 @@ public:
                 buf[pos++] = tmp[--i];
         };
 
-        // 从 offset 开始按时间倒序遍历（最新条目在前，兼容环形缓冲区回绕）
+        // 从 offset 开始按时间倒序遍历（最新条目在前，兼容环形缓冲区回绕），
+        // 逐条在 IrqGuard 下快照拷贝，防止并发 ISR 写入撕裂。
         uint32_t step = static_cast<uint32_t>(offset);
         while (step < readable && pos < len - 80) {
-            const uint32_t ring_idx = (total - 1u - step) % cap;
-            const AuditEntry& e = buffer_[ring_idx];
+            AuditEntry e{};
+            {
+                IrqGuard guard;
+                const uint32_t ring_idx = (total - 1u - step) % cap;
+                e = buffer_[ring_idx];
+            }
 
             app_u(e.timestamp);
             app_s("\t");
@@ -224,6 +238,16 @@ private:
             return "ipc_reply";
         case AuditEvent::SysUnknown:
             return "svc_unknown";
+        case AuditEvent::SysGetTime:
+            return "svc_time";
+        case AuditEvent::SysExit:
+            return "svc_exit";
+        case AuditEvent::SysIpcNotify:
+            return "ipc_notify";
+        case AuditEvent::SysTimer:
+            return "svc_timer";
+        case AuditEvent::SysDev:
+            return "svc_dev";
         case AuditEvent::AuditAlert:
             return "ALERT";
         case AuditEvent::AgentToolCall:
@@ -336,9 +360,9 @@ public:
     }
 
     void record_socket_connect(int sock_fd, uint32_t ip, uint16_t port) {
-        record(AuditEvent::SocketConnect, 0, static_cast<uint16_t>(sock_fd),
-               ip); // port 暂存于 arg0 高位，后续可扩展
-        (void)port;
+        (void)sock_fd;
+        // arg0 记录目标端口，arg1 记录目标 IPv4，保留完整五元组连接目标信息
+        record(AuditEvent::SocketConnect, 0, port, ip);
     }
 
     void record_socket_send(int sock_fd, int bytes_sent) {
@@ -447,17 +471,11 @@ private:
         evaluate_rules_(entry, guard);
     }
 
-    // 规则评估（在关中断中调用）
+    // 规则评估（已在 push_entry_ 的 IrqGuard 保护下，直接只读遍历 rules_ 避免 768B 栈拷贝）
     void evaluate_rules_(const AuditEntry& entry, IrqGuard& guard) {
-        // 复制到栈再做匹配，避免规则数组被并发修改
-        AuditRule local_rules[kMaxRules];
-        for (int i = 0; i < kMaxRules; ++i) {
-            local_rules[i] = rules_[i];
-        }
-
         const uint32_t cap = static_cast<uint32_t>(kRingCapacity);
         for (int i = 0; i < kMaxRules; ++i) {
-            const AuditRule& rule = local_rules[i];
+            const AuditRule& rule = rules_[i];
             if (!rule.active)
                 continue;
 
@@ -577,47 +595,51 @@ private:
             return AuditEvent::SysYield;
         case 0x03:
             return AuditEvent::SysSleep;
+        case 0x04:
+            return AuditEvent::SysGetTime;
+        case 0x05:
+            return AuditEvent::SysExit;
         case 0x08:
-            return AuditEvent::SysCapDerive;
-        case 0x09:
             return AuditEvent::SysCapMint;
+        case 0x09:
+            return AuditEvent::SysCapDerive;
         case 0x0A:
             return AuditEvent::SysCapRevoke;
         case 0x0B:
             return AuditEvent::SysCapDelete;
         case 0x0C:
             return AuditEvent::SysCapGrant;
-        case 0x14:
-            return AuditEvent::SysKill;
-        case 0x15:
-            return AuditEvent::SysSigAction;
-        case 0x16:
-            return AuditEvent::SysSigMask;
         case 0x10:
             return AuditEvent::SysIpcCall;
         case 0x11:
             return AuditEvent::SysIpcRecv;
         case 0x12:
             return AuditEvent::SysIpcReply;
+        case 0x13:
+            return AuditEvent::SysIpcNotify;
+        case 0x14:
+            return AuditEvent::SysKill;
+        case 0x15:
+            return AuditEvent::SysSigAction;
+        case 0x16:
+            return AuditEvent::SysSigMask;
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B:
+        case 0x1C:
+            return AuditEvent::SysTimer;
+        case 0x20:
+        case 0x21:
+        case 0x22:
+        case 0x23:
+        case 0x24:
+        case 0x25:
+            return AuditEvent::SysDev;
         default:
             return AuditEvent::SysUnknown;
         }
     }
-};
-
-// ============================================================
-// 审计 Lua 绑定（供 MiniProgramEngine 调用）
-// ============================================================
-class AuditLuaBinding {
-public:
-    // 注册到 Lua VM 的 aurora.audit 命名空间
-    static void register_bindings(void* lua_state);
-
-private:
-    // Lua C 函数实现声明（实现在文件末尾）
-    static int lua_add_rule(void* L);
-    static int lua_clear_rules(void* L);
-    static int lua_get_alert_count(void* L);
 };
 
 // 内联便捷宏：用于在 posix.cpp / interrupts.cpp 中快速集成审计钩子

@@ -7,8 +7,8 @@
 class WatchdogManager {
 private:
     WatchdogDriver* driver_ = nullptr;
-    uint32_t max_idle_ticks_ = 0;
-    uint32_t current_idle_ = 0;
+    uint32_t max_busy_ticks_ = 0;
+    uint32_t consecutive_busy_ticks_ = 0;
 
 public:
     static WatchdogManager& instance() {
@@ -18,8 +18,9 @@ public:
 
     void init(WatchdogDriver* driver, uint32_t timeout_ms) {
         driver_ = driver;
-        max_idle_ticks_ = (timeout_ms * 8) / 10; // 80% threshold
-        current_idle_ = 0;
+        // 80% 连续非空闲（高优任务饿死 Idle）阈值：超时前停止喂狗，允许硬件/软件 WDT 复位系统
+        max_busy_ticks_ = (timeout_ms * 8u) / 10u;
+        consecutive_busy_ticks_ = 0;
         if (driver_) {
             driver_->init(timeout_ms);
         }
@@ -32,16 +33,19 @@ public:
     void on_schedule(uint32_t next_task_priority) {
         if (!driver_)
             return;
-        if (next_task_priority == 0) {
-            current_idle_++;
+        if (next_task_priority == 0u) {
+            consecutive_busy_ticks_ = 0;
         } else {
-            current_idle_ = 0;
+            ++consecutive_busy_ticks_;
         }
-        driver_->kick();
+        // 仅当系统未持续饿死 Idle 任务时喂狗；高优死循环连续超阈值后拒绝喂狗以触发看门狗复位
+        if (max_busy_ticks_ == 0u || consecutive_busy_ticks_ < max_busy_ticks_) {
+            driver_->kick();
+        }
     }
 
     void kick() {
-        current_idle_ = 0;
+        consecutive_busy_ticks_ = 0;
         if (driver_)
             driver_->kick();
     }

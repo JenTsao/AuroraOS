@@ -145,6 +145,15 @@ inline void irq_restore(uint32_t flags) {
     __asm__ volatile("msr basepri, %0 \n\t" : : "r"(flags) : "memory");
 }
 
+#define ARCH_HAS_IN_INTERRUPT 1
+
+inline bool in_interrupt() noexcept {
+    uint32_t ipsr = 0;
+    __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
+    const uint32_t exc = ipsr & 0x1FFu;
+    return (exc != 0u) && (exc != 11u);
+}
+
 inline void wait_for_interrupt() {
     // 睡眠三步曲：
     // 1. dsb (Data Synchronization Barrier): 确保所有写内存操作在睡眠前彻底完成

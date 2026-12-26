@@ -325,16 +325,23 @@ int DeviceRegistry::device_close(TaskControlBlock* task, uint32_t cap_slot) {
     if (!task || !auroraos::kernel::CSpace::is_valid_slot(cap_slot))
         return -2;
 
-    auroraos::kernel::Capability* cap = auroraos::kernel::CSpace::cap_lookup(task, cap_slot);
-    if (!cap || cap->type != auroraos::kernel::CapType::Device) {
-        return -1;
+    Device* dev = nullptr;
+    {
+        IrqGuard guard;
+        auroraos::kernel::Capability* cap = auroraos::kernel::CSpace::cap_lookup(task, cap_slot);
+        if (!cap || cap->type != auroraos::kernel::CapType::Device) {
+            return -1;
+        }
+        dev = static_cast<Device*>(cap->object);
+        if (dev) {
+            dev->retain();
+        }
+        auroraos::kernel::CSpace::cap_delete(task, cap_slot);
     }
 
-    Device* dev = static_cast<Device*>(cap->object);
     if (dev) {
         dev->close();
+        dev->release();
     }
-
-    auroraos::kernel::CSpace::cap_delete(task, cap_slot);
     return 0;
 }

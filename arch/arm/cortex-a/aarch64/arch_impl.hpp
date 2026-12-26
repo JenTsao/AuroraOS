@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 extern "C" volatile uint32_t g_aarch64_in_exception;
+extern "C" volatile uint32_t g_aarch64_in_irq;
 
 namespace Arch {
 
@@ -39,6 +40,12 @@ inline void irq_restore(uint32_t flags) {
 #else
     (void)flags;
 #endif
+}
+
+#define ARCH_HAS_IN_INTERRUPT 1
+
+inline bool in_interrupt() noexcept {
+    return g_aarch64_in_irq != 0u;
 }
 
 inline void wait_for_interrupt() {

@@ -87,6 +87,16 @@ inline void irq_restore(uint32_t flags) {
     __asm__ volatile("msr basepri, %0 \n\t" : : "r"(flags) : "memory");
 }
 
+#define ARCH_HAS_IN_INTERRUPT 1
+
+inline bool in_interrupt() noexcept {
+    uint32_t ipsr = 0;
+    __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
+    const uint32_t exc = ipsr & 0x1FFu;
+    // IPSR == 0 为线程态，IPSR == 11 为同步 SVCall；其余为异步中断/异常上下文
+    return (exc != 0u) && (exc != 11u);
+}
+
 // =====================================================================
 // DWT 周期计数器 (Cortex-M3/M4/M7 硬件支持)
 // =====================================================================

@@ -50,6 +50,10 @@ public:
     // 实现 POSIX 风格的 read，并自带行缓冲和退格回显功能
     int read(char* buf, int len, int offset, void* /*priv*/) override {
         (void)offset;
+        if (!buf || len <= 0) {
+            return -1;
+        }
+        buf[0] = '\0';
         int bytes_read = 0;
 
         // 保留 1 个字节给末尾的 '\0'
@@ -78,6 +82,7 @@ public:
 #endif
             }
         }
+        buf[bytes_read] = '\0';
         return bytes_read;
     }
 };

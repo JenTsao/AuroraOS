@@ -23,7 +23,7 @@
   <img src="https://img.shields.io/badge/Storage-LittleFS%20%2B%20PhotonCache-purple.svg" alt="Storage">
   <img src="https://img.shields.io/badge/Script-Lua%205.4.6%20%7C%20QuickJS%20ES2023-yellow.svg" alt="Script">
   <img src="https://img.shields.io/badge/AI-February%20%7C%20LLM%20%2B%20Agent-blueviolet.svg" alt="AI">
-  <img src="https://img.shields.io/badge/Tests-1024%20CTest-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/Tests-1034%20CTest-brightgreen.svg" alt="Tests">
   <img src="https://img.shields.io/badge/CI-33%20Jobs%20%2F%205%20Workflows-green.svg" alt="CI">
   <img src="https://img.shields.io/badge/License-CAOSL%20v2.0-blue.svg" alt="License">
   <img src="https://img.shields.io/badge/Stage-Alpha%20Prototype-lightgrey.svg" alt="Stage">
@@ -77,7 +77,7 @@ AuroraOS 是一个面向资源受限嵌入式终端的研究/开发型 AIOS 平�
 | 目标架构 | ARM Cortex-M0+ / M3 / M4 / M4F / M7 (Thumb-2 / ARMv7E-M)、RISC-V 32 (RV32IMAC)、ARMv8-A AArch64（实验性） |
 | 支持板级（8 个） | TI `lm3s6965-qb` (Cortex-M3, QEMU 主仿真平台)、`qemu_rv32_virt` (RV32IMAC, QEMU + virtio)、`qemu_mps2_an500` (Cortex-M7 + FPv5-SP, QEMU + 大内存 AI/Agent 平台)、`qemu_mps2_an385` (Cortex-M3, CMSDK UART + 4MB SRAM, 默认 Lua VM)、`qemu_mps2_an386` (Cortex-M4 软浮点整数/DSP, CMSDK UART；QEMU cortex-m4 无 VFP)、ST `nucleo_l031k6` (Cortex-M0+, 编译/体积门禁，待真机 HIL)、小米手环 8 `miband8` (Apollo3 M4F, 编译/体积门禁，待真机 HIL)、`qemu_aarch64_virt` (ARMv8-A, 实验性) |
 | 构建系统 | CMake (`>= 3.20`, 严格 ISO C++17) + Kconfig（configure 阶段自动生成至构建目录，支持 `AURORA_KCONFIG_OVERLAY`） |
-| 主机测试 | 1023 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **1024 项 CTest** |
+| 主机测试 | 1033 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **1034 项 CTest** |
 | CI/CD | GitHub Actions — **5 个工作流共 35 个 Job**（`build.yml` 27 + `driver_htl.yml` 5 + `codeql.yml` 1 + `fuzz-nightly.yml` 1 + `perf.yml` 1；QEMU 串口断言内置于 6 个 QEMU 构建 Job，其中 AArch64 为 bootstrap 非阻塞观察项，HIL 均为 QEMU 仿真验证） |
 | 开发语言 | C++17（内核 / 子系统 / UI / AI）+ C（驱动 / lwIP / Lua / QuickJS / NimBLE / LittleFS）+ ARM / RISC-V / AArch64 Assembly |
 | 第三方依赖 | lwIP 2.1.3 · Lua 5.4.6 · LittleFS 2.11.3 (git submodule) · QuickJS 2024-01-13 · Apache NimBLE (git submodule + `3rdparty/nimble_port`) · ed25519 · GoogleTest v1.17.0（仅 host 测试，FetchContent 引入） |
@@ -159,7 +159,7 @@ AuroraOS/
 ├── experimental/         # 实验性研究代码 (GUIX, NFC, 虚拟相机/SoftGPU 设备, WiFi 驱动；稳定代码对 experimental/ 零引用)
 ├── config/               # 构建配置 (kconfig.cmake, 工具链, 链接脚本, 分区表, size_budget.json, presets/, warning_baseline/)
 ├── scripts/              # 自动化脚本 (genconfig.py, qemu_log_check.py, check_arch_layers.py, size_budget.py, warning_gate.py, gen_font.py, llm_proxy.py, hil/htl runner)
-├── tests/                # 验证套件 (1023 个 GoogleTest + SdkContractSync = 1024 项 CTest, 微基准 tests/bench/, LibFuzzer 靶子)
+├── tests/                # 验证套件 (1033 个 GoogleTest + SdkContractSync = 1034 项 CTest, 微基准 tests/bench/, LibFuzzer 靶子)
 ├── 3rdparty/             # 第三方依赖 (lwIP, Lua, LittleFS, QuickJS, NimBLE, ed25519；nimble_port 为本地适配层)
 ├── DOCS/                 # 架构/移植/硬件/安全/教程文档与项目完成度评估
 ├── .github/workflows/    # GitHub Actions CI 配置 (5 个工作流，35 个 Job)
@@ -198,7 +198,7 @@ AuroraOS/
 | `experimental/` | 实验性 | 探索性研究代码 | GUIX、NFC、虚拟相机/SoftGPU 设备、WiFi 驱动；`NotificationCenter` 与 `BleManager` 已毕业迁入 `services/`，**稳定代码对 `experimental/` 零引用**（`check_arch_layers.py` 门禁保障） |
 | `config/` | 构建配置 | Kconfig/工具链/预算/基线 | `kconfig.cmake`、各架构工具链与链接脚本、分区表、`size_budget.json`、4 份 `presets/*.config`、编译器告警基线 `warning_baseline/`；生成产物输出至构建目录，不入 git |
 | `scripts/` | 工具脚本 | 构建、门禁与代理脚本 | `genconfig.py`、`qemu_log_check.py`、`check_arch_layers.py`、`size_budget.py`、`warning_gate.py`、`verify_boot_image.py`、`gen_font.py`、`llm_proxy.py`、`hil_runner.py`、`driver_htl_runner.py`、`benchmark_runner.py` |
-| `tests/` | 测试 | 宿主机验证与基准 | 1023 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（ctest 共 **1024** 项）、微基准 `tests/bench/`、LibFuzzer 靶子 `tests/fuzzing/` |
+| `tests/` | 测试 | 宿主机验证与基准 | 1033 个 GoogleTest 单元/集成/压力/安全测试 + `SdkContractSync`（ctest 共 **1034** 项）、微基准 `tests/bench/`、LibFuzzer 靶子 `tests/fuzzing/` |
 | `3rdparty/` | 第三方依赖 | 外部库与本地端口 | lwIP 2.1.3、Lua 5.4.6、LittleFS 2.11.3 (submodule)、QuickJS 2024-01-13、Apache NimBLE (submodule)、ed25519；`nimble_port/` 为本地 NimBLE 适配层（含 NPL 原子接口）；vendor 源码不手工修改 |
 
 ---

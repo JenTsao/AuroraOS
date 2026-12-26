@@ -3,7 +3,7 @@
 
 #include "semaphore.hpp"
 
-// 裸机环境下的定长泛型无锁单生产者单消费者 (SPSC) 消息队列
+// 裸机环境下的定长泛型有界消息队列（基于 IrqGuard + Semaphore 阻塞/非阻塞同步）
 template <typename T, int Capacity> class MessageQueue {
 private:
     T buffer_[Capacity];
@@ -24,10 +24,10 @@ public:
         spaces_.init(Capacity);
     }
 
-    // 生产者调用：向队列发送消息（追加到队尾）
-    void push(const T& item) {
+    // 生产者调用：向队列发送消息（追加到队尾），成功返回 true，失败（如未启动且队列满/被杀）返回 false
+    bool push(const T& item) {
         if (!spaces_.wait()) {
-            return; // 调度器未启动且队列满：绝不覆写未读槽位或破坏信号量容量不变量
+            return false; // 绝不覆写未读槽位或破坏信号量容量不变量
         }
 
         {
@@ -37,24 +37,48 @@ public:
             tail_ = (current_tail + 1) % Capacity;
         }
 
-        items_.signal(); // 通知消费者：有新消息啦！
+        items_.signal(); // 通知消费者：有新消息
+        return true;
     }
 
-    // 消费者调用：从队列获取消息
-    T pop() {
-        T item{};
+    // 带超时的生产者调用：超时返回 false，否则入队并返回 true
+    bool push_timeout(const T& item, uint32_t timeout_ticks) {
+        if (!spaces_.wait(timeout_ticks)) {
+            return false;
+        }
+
+        {
+            IrqGuard guard;
+            int current_tail = tail_;
+            buffer_[current_tail] = item;
+            tail_ = (current_tail + 1) % Capacity;
+        }
+
+        items_.signal();
+        return true;
+    }
+
+    // 消费者调用（带显式成功标志，区分空失败与合法零值元素）
+    bool pop(T& out) {
         if (!items_.wait()) {
-            return item; // 调度器未启动且队列空：绝不推进 head_ 或多发 spaces_
+            return false;
         }
 
         {
             IrqGuard guard;
             int current_head = head_;
-            item = buffer_[current_head];
+            out = buffer_[current_head];
             head_ = (current_head + 1) % Capacity;
         }
 
-        spaces_.signal(); // 通知生产者：腾出一个空槽位啦！
+        spaces_.signal();
+        return true;
+    }
+
+    // 兼容旧签名消费者调用
+    T pop() {
+        T item{};
+        (void)pop(item);
         return item;
     }
 

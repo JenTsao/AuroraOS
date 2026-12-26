@@ -240,9 +240,9 @@ public:
                 return true;
             }
 
-            if (!current || timeout_ticks == 0) {
-                // 调度器未启动或非阻塞尝试 (timeout_ticks == 0) 时直接返回，
-                // 避免无谓入队、提权 owner 或触发假 EDEADLK。
+            if (!current || timeout_ticks == 0 || Arch::in_interrupt()) {
+                // 调度器未启动、非阻塞尝试 (timeout_ticks == 0) 或异步中断上下文中严禁阻塞，
+                // 避免无谓入队、提权 owner 或在 ISR 内触发非法调度。
                 return false;
             }
 

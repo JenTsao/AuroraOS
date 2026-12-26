@@ -1,5 +1,6 @@
 #include "ota.hpp"
 #include "firmware_header.hpp"
+#include "panic.hpp"
 #include "../config/partition_table.hpp"
 #include "../3rdparty/ed25519/ed25519.h"
 #include "posix.hpp"
@@ -18,6 +19,7 @@ namespace aurora {
 extern "C" void kernel_uart_print(const char* str);
 
 namespace flash_internal {
+#if defined(CONFIG_BOARD_LM3S6965_QB)
 constexpr uint32_t FLASH_CTRL_BASE = 0x400FD000;
 volatile uint32_t* const FMA = reinterpret_cast<uint32_t*>(FLASH_CTRL_BASE + 0x000);
 volatile uint32_t* const FMD = reinterpret_cast<uint32_t*>(FLASH_CTRL_BASE + 0x004);
@@ -40,6 +42,16 @@ bool write_word(uint32_t address, uint32_t data) {
     while ((*FMC & 0x1) && --timeout) {}
     return timeout > 0;
 }
+#else
+// 非 LM3S6965 平台禁止直接访问 0x400FD000 LM3S Flash MMIO（fail-closed）
+bool erase_page(uint32_t /*address*/) {
+    return false;
+}
+
+bool write_word(uint32_t /*address*/, uint32_t /*data*/) {
+    return false;
+}
+#endif
 } // namespace flash_internal
 
 OtaManager::OtaManager() {}
@@ -98,6 +110,13 @@ bool OtaManager::unpack_from_vfs(const char* filepath) {
     int bytes_read = read(fd, &header, sizeof(FirmwareHeader));
     if (bytes_read != sizeof(FirmwareHeader) || header.magic != FIRMWARE_MAGIC) {
         kernel_uart_print("[OTA] Invalid firmware header in package\r\n");
+        close(fd);
+        return false;
+    }
+
+    // 防回滚版本校验：拒绝低于当前最低允许版本的固件镜像
+    if (!check_anti_rollback(header.version)) {
+        kernel_uart_print("[OTA] Rollback rejected: firmware version below minimum\r\n");
         close(fd);
         return false;
     }
@@ -207,9 +226,13 @@ bool OtaManager::unpack_from_vfs(const char* filepath) {
 }
 
 void OtaManager::reboot() {
-    volatile uint32_t* AIRCR = reinterpret_cast<uint32_t*>(0xE000ED0C);
+#if (defined(__arm__) || defined(__ARM_ARCH)) && !defined(ARCH_AARCH64) && !defined(AURORA_HOST_TEST)
+    volatile uint32_t* AIRCR = reinterpret_cast<volatile uint32_t*>(0xE000ED0C);
     *AIRCR = (0x05FA0000 | 0x04); // SYSRESETREQ
     while (true) {}
+#else
+    auroraos::kernel::panic("ota", "Hardware reboot not implemented on this target");
+#endif
 }
 
 } // namespace aurora

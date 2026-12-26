@@ -75,6 +75,7 @@ int ProcessTimerManager::create_timer(TaskControlBlock* owner, const ProcessTime
     IrqGuard guard;
     for (size_t i = 0; i < MAX_TIMERS; i++) {
         if (!timers_[i].allocated) {
+            timers_[i].reset_ref_count(1u);
             timers_[i].allocated = true;
             timers_[i].owner_task_id = owner->scheduler.id;
             timers_[i].timer_id = static_cast<uint32_t>(i);
@@ -310,11 +311,13 @@ void ProcessTimerManager::on_tick() {
                     target->scheduler.state != TaskState::Unallocated) {
                     target->ipc.notify_pending = true;
                     target->ipc.notify_value |= (1U << (param & 31));
-                    if (target->scheduler.state == TaskState::Suspended ||
-                        target->scheduler.state == TaskState::Sleeping ||
-                        (target->scheduler.state == TaskState::Blocked_On_Notify &&
-                         target->ipc.waiting_endpoint == nullptr)) {
-                        // 仅唤醒阻塞在任务通知上的目标；清零 sleep_ticks 防止污染 Tickless 预测
+                    // 仅唤醒等待通知（Blocked_On_Notify 无端点）或未挂在任何 WaitQueue 的 Suspended 任务，
+                    // 绝不劫持处于 sleep_ms() 或阻塞于 Mutex/Semaphore 等待队列的任务。
+                    const bool waiting_notify = (target->scheduler.state == TaskState::Blocked_On_Notify &&
+                                                 target->ipc.waiting_endpoint == nullptr);
+                    const bool plain_suspended =
+                        (target->scheduler.state == TaskState::Suspended && target->scheduler.waiting_queue == nullptr);
+                    if (waiting_notify || plain_suspended) {
                         target->scheduler.sleep_ticks = 0;
                         Scheduler::instance().set_task_state(target->scheduler.id, TaskState::Ready);
                     }
@@ -325,10 +328,11 @@ void ProcessTimerManager::on_tick() {
                     target->scheduler.state != TaskState::Unallocated) {
                     target->ipc.notify_pending = true;
                     target->ipc.notify_value |= (param ? param : (1U << i));
-                    if (target->scheduler.state == TaskState::Suspended ||
-                        target->scheduler.state == TaskState::Sleeping ||
-                        (target->scheduler.state == TaskState::Blocked_On_Notify &&
-                         target->ipc.waiting_endpoint == nullptr)) {
+                    const bool waiting_notify = (target->scheduler.state == TaskState::Blocked_On_Notify &&
+                                                 target->ipc.waiting_endpoint == nullptr);
+                    const bool plain_suspended =
+                        (target->scheduler.state == TaskState::Suspended && target->scheduler.waiting_queue == nullptr);
+                    if (waiting_notify || plain_suspended) {
                         target->scheduler.sleep_ticks = 0;
                         Scheduler::instance().set_task_state(target->scheduler.id, TaskState::Ready);
                     }

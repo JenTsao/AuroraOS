@@ -41,6 +41,7 @@ inline constexpr uint8_t SYS_DEV_READ = 0x21;
 inline constexpr uint8_t SYS_DEV_WRITE = 0x22;
 inline constexpr uint8_t SYS_DEV_IOCTL = 0x23;
 inline constexpr uint8_t SYS_DEV_REGISTER = 0x24;
+inline constexpr uint8_t SYS_DEV_CLOSE = 0x25;
 
 struct CapGrantDesc {
     uint32_t target_task_id;
@@ -178,6 +179,16 @@ inline int sys_timer_delete(uint32_t timer_id) noexcept {
 
 inline int sys_timer_get_time(uint32_t timer_id, uint32_t* out_remaining_ms) noexcept {
     (void)timer_id; (void)out_remaining_ms;
+    return 0;
+}
+
+inline int sys_ipc_notify(uint32_t target_task_id, uint32_t bits) noexcept {
+    (void)target_task_id; (void)bits;
+    return 0;
+}
+
+inline int sys_device_close(uint32_t cap_slot) noexcept {
+    (void)cap_slot;
     return 0;
 }
 

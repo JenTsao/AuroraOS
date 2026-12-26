@@ -5,6 +5,7 @@
 #include "../../../kernel/mm/mpu.hpp"
 
 extern "C" {
+volatile uint32_t g_rv32_in_trap = 0;
 extern TaskControlBlock* volatile g_current_tcb_ptr;
 extern TaskControlBlock* volatile g_next_tcb_ptr;
 
@@ -38,6 +39,7 @@ uint32_t* trap_handler_c(uint32_t* sp) {
     }
 
     if (is_interrupt) {
+        g_rv32_in_trap = 1u;
         if (cause == 7) { // Machine Timer Interrupt
             // Acknowledge Timer and schedule next tick
             uint64_t now = Arch::get_mtime();
@@ -62,6 +64,7 @@ uint32_t* trap_handler_c(uint32_t* sp) {
                 rv32_apply_next_task_protection(g_current_tcb_ptr);
             }
         }
+        g_rv32_in_trap = 0u;
     } else {
         if (cause == 8 || cause == 11) { // ECALL from U-mode (8) or M-mode (11)
             // Move mepc past ecall instruction (4 bytes)
