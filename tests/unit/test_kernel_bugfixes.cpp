@@ -35,6 +35,7 @@
 #include "../../kernel/core/posix.hpp"
 #include "../../kernel/core/audit.hpp"
 #include "../../kernel/core/power/wake_lock_registry.hpp"
+#include "../../kernel/interrupt/irq.hpp"
 #include "../../kernel/interrupt/timer.hpp"
 #include "../../kernel/mm/memory.hpp"
 #include "../../kernel/mm/memory_pool.hpp"
@@ -682,4 +683,249 @@ TEST(KernelBugfixTest, SysExitTerminatesCurrentTask) {
     SyscallDispatcher::dispatch(&frame, SYS_EXIT);
     EXPECT_EQ(t->scheduler.state, TaskState::Terminated);
     g_current_tcb_ptr = nullptr;
+}
+
+// -----------------------------------------------------------------------------
+// 10. P1 Fixes (IrqManager, SIGKILL+Suspended, WakeLock cleanup, Tickless,
+//     Deferred VASP, Transitive IPC<->Mutex PIP, Aligned Heap/Telemetry,
+//     PageAllocator multi-page, MemoryPool ISR-safe accounting)
+// -----------------------------------------------------------------------------
+TEST(KernelBugfixTest, IrqManagerRegisterDispatchAndUnregister) {
+    auto& mgr = IrqManager::instance();
+    mgr.clear();
+
+    struct Ctx {
+        uint32_t last_irq = 0;
+        int calls = 0;
+    } ctx;
+
+    auto handler = [](uint32_t irq, void* arg) {
+        auto* c = static_cast<Ctx*>(arg);
+        c->last_irq = irq;
+        c->calls++;
+    };
+
+    EXPECT_FALSE(mgr.register_irq(IrqManager::MAX_IRQS, handler, &ctx));
+    EXPECT_FALSE(mgr.register_irq(33u, nullptr, &ctx));
+    EXPECT_FALSE(mgr.dispatch(33u));
+
+    ASSERT_TRUE(mgr.register_irq(33u, handler, &ctx));
+    EXPECT_TRUE(mgr.is_registered(33u));
+    EXPECT_TRUE(mgr.dispatch(33u));
+    EXPECT_EQ(ctx.calls, 1);
+    EXPECT_EQ(ctx.last_irq, 33u);
+
+    ASSERT_TRUE(mgr.unregister_irq(33u));
+    EXPECT_FALSE(mgr.is_registered(33u));
+    EXPECT_FALSE(mgr.dispatch(33u));
+    EXPECT_EQ(ctx.calls, 1);
+}
+
+TEST(KernelBugfixTest, SigkillWakesSuspendedWaiterAndReleasesWakeLocks) {
+    Scheduler::instance().init();
+    WakeLockRegistry::instance().reset();
+    TaskControlBlock* t = make_test_task(TaskPriority::Normal);
+    ASSERT_NE(t, nullptr);
+
+    ASSERT_TRUE(WakeLockRegistry::instance().acquire(t->scheduler.id, WakeLockType::PARTIAL,
+                                                     WakeLockRegistry::NO_TIMEOUT));
+    ASSERT_TRUE(WakeLockRegistry::instance().is_held(t->scheduler.id));
+
+    WaitQueue wq;
+    wq.enqueue(t);
+    Scheduler::instance().set_task_state(t->scheduler.id, TaskState::Suspended);
+    ASSERT_EQ(t->scheduler.state, TaskState::Suspended);
+    ASSERT_EQ(t->scheduler.waiting_queue, &wq);
+
+    // SIGKILL must detach Suspended task from WaitQueue and wake it to Ready
+    ASSERT_TRUE(Scheduler::instance().send_signal(t->scheduler.id, SIGKILL));
+    EXPECT_EQ(t->scheduler.state, TaskState::Ready);
+    EXPECT_EQ(t->scheduler.waiting_queue, nullptr);
+    EXPECT_TRUE(wq.empty());
+
+    // Dispatching SIGKILL terminates the task and releases its permanent WakeLock
+    Scheduler::instance().dispatch_signals(t);
+    EXPECT_EQ(t->scheduler.state, TaskState::Terminated);
+    EXPECT_FALSE(WakeLockRegistry::instance().is_held(t->scheduler.id));
+    WakeLockRegistry::instance().reset();
+}
+
+TEST(KernelBugfixTest, CompensateTicksAdvancesGlobalTickCount) {
+    extern volatile uint32_t tick_count;
+    Scheduler::instance().init();
+    const uint32_t before = tick_count;
+    Scheduler::instance().compensate_ticks(42u);
+    EXPECT_EQ(tick_count, before + 42u);
+}
+
+TEST(KernelBugfixTest, DeferredVaspReclamationAvoidsDeleteInsideTerminate) {
+    static uint8_t pool[2 * 1024 * 1024];
+    Mmu& mmu = Mmu::instance();
+    ASSERT_TRUE(mmu.init(pool, sizeof(pool)));
+
+    Scheduler::instance().init();
+    Scheduler::instance().reclaim_deferred_vasp();
+    ASSERT_EQ(Scheduler::instance().get_pending_deferred_vasp_count(), 0u);
+
+    TaskControlBlock* t = make_test_task(TaskPriority::Normal);
+    ASSERT_NE(t, nullptr);
+    ASSERT_TRUE(mmu.create_task_vas(t));
+    ASSERT_NE(t->memory.vasp, nullptr);
+
+    const size_t free_while_alive = PageAllocator::instance().get_free_pages();
+    Scheduler::instance().terminate_task(t->scheduler.id);
+    EXPECT_EQ(t->memory.vasp, nullptr);
+    EXPECT_EQ(Scheduler::instance().get_pending_deferred_vasp_count(), 1u);
+    EXPECT_EQ(PageAllocator::instance().get_free_pages(), free_while_alive);
+
+    // Reclaiming in non-ISR context deletes the VAS and returns its page-table pages
+    Scheduler::instance().reclaim_deferred_vasp();
+    EXPECT_EQ(Scheduler::instance().get_pending_deferred_vasp_count(), 0u);
+    EXPECT_GT(PageAllocator::instance().get_free_pages(), free_while_alive);
+}
+
+TEST(KernelBugfixTest, TransitivePipPropagatesBetweenIpcAndMutex) {
+    Scheduler::instance().init();
+    TaskControlBlock* low_owner = make_test_task(TaskPriority::Low);
+    TaskControlBlock* mid_server = make_test_task(TaskPriority::Normal);
+    TaskControlBlock* hi_client = make_test_task(TaskPriority::Realtime);
+    ASSERT_NE(low_owner, nullptr);
+    ASSERT_NE(mid_server, nullptr);
+    ASSERT_NE(hi_client, nullptr);
+
+    // Case A (IPC -> Mutex): low_owner holds mutex m; mid_server waits on m;
+    // hi_client sends IPC to mid_server -> mid_server AND low_owner must both inherit Realtime.
+    Mutex m;
+    g_current_tcb_ptr = low_owner;
+    ASSERT_TRUE(m.lock());
+    mid_server->scheduler.waiting_on_mutex = &m;
+    m.wait_queue_.enqueue(mid_server);
+
+    Endpoint ep;
+    char req[] = "hi";
+    char rbuf[8] = {};
+    ASSERT_EQ(ep.receive(mid_server, rbuf, sizeof(rbuf)), IpcStatus::Blocked);
+    ASSERT_EQ(ep.call(hi_client, req, sizeof(req), nullptr, 0), IpcStatus::Blocked);
+
+    EXPECT_EQ(mid_server->scheduler.current_priority, TaskPriority::Realtime);
+    EXPECT_EQ(low_owner->scheduler.current_priority, TaskPriority::Realtime)
+        << "IPC PIP boost on receiver must transitively boost Mutex owner";
+
+    // Cleanup Case A
+    m.wait_queue_.remove(mid_server);
+    mid_server->scheduler.waiting_on_mutex = nullptr;
+    ASSERT_EQ(ep.reply(mid_server, hi_client->scheduler.id, nullptr, 0), IpcStatus::Ok);
+    g_current_tcb_ptr = low_owner;
+    m.unlock();
+    EXPECT_EQ(low_owner->scheduler.current_priority, TaskPriority::Low);
+    EXPECT_EQ(mid_server->scheduler.current_priority, TaskPriority::Normal);
+
+    // Case B (Mutex -> IPC): mid_server holds m2 while ReplyBlocked waiting on low_owner (IPC server);
+    // hi_client blocks on m2 -> propagate_priority must boost mid_server AND low_owner.
+    Mutex m2;
+    g_current_tcb_ptr = mid_server;
+    ASSERT_TRUE(m2.lock());
+
+    Endpoint ep2;
+    ASSERT_EQ(ep2.receive(low_owner, rbuf, sizeof(rbuf)), IpcStatus::Blocked);
+    ASSERT_EQ(ep2.call(mid_server, req, sizeof(req), nullptr, 0), IpcStatus::Blocked);
+    ASSERT_EQ(mid_server->ipc.state, IpcState::ReplyBlocked);
+    ASSERT_EQ(low_owner->scheduler.current_priority, TaskPriority::Normal);
+
+    hi_client->scheduler.waiting_on_mutex = &m2;
+    m2.wait_queue_.enqueue(hi_client);
+    Mutex::propagate_from(hi_client);
+
+    EXPECT_EQ(mid_server->scheduler.current_priority, TaskPriority::Realtime);
+    EXPECT_EQ(low_owner->scheduler.current_priority, TaskPriority::Realtime)
+        << "Mutex PIP boost on ReplyBlocked owner must transitively boost IPC receiver";
+
+    // Cleanup Case B
+    m2.wait_queue_.remove(hi_client);
+    hi_client->scheduler.waiting_on_mutex = nullptr;
+    ASSERT_EQ(ep2.reply(low_owner, mid_server->scheduler.id, nullptr, 0), IpcStatus::Ok);
+    g_current_tcb_ptr = mid_server;
+    m2.unlock();
+    g_current_tcb_ptr = nullptr;
+}
+
+TEST(KernelBugfixTest, KernelHeapAlignedAllocAndTelemetryStats) {
+    alignas(8) static uint8_t heap_buf[16 * 1024];
+    KernelHeap& heap = KernelHeap::instance();
+    heap.init(heap_buf, heap_buf + sizeof(heap_buf));
+
+    const size_t initial_free = heap.get_free_memory();
+    EXPECT_EQ(heap.get_high_water_mark(), 0u);
+    EXPECT_EQ(heap.get_largest_free_block(), initial_free);
+
+    void* a64 = heap.allocate_aligned(100, 64);
+    void* a256 = heap.allocate_aligned(128, 256);
+    ASSERT_NE(a64, nullptr);
+    ASSERT_NE(a256, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(a64) % 64u, 0u);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(a256) % 256u, 0u);
+    EXPECT_GT(heap.get_high_water_mark(), 228u);
+    EXPECT_LT(heap.get_largest_free_block(), initial_free);
+
+    // Invalid non-power-of-2 alignment rejected
+    EXPECT_EQ(heap.allocate_aligned(32, 48), nullptr);
+
+    const size_t peak = heap.get_high_water_mark();
+    heap.deallocate(a64);
+    // Double-free on aligned pointer must be ignored
+    const size_t free_after_first = heap.get_free_memory();
+    heap.deallocate(a64);
+    EXPECT_EQ(heap.get_free_memory(), free_after_first);
+
+    heap.deallocate(a256);
+    EXPECT_EQ(heap.get_free_memory(), initial_free);
+    EXPECT_EQ(heap.get_largest_free_block(), initial_free);
+    EXPECT_EQ(heap.get_high_water_mark(), peak);
+    EXPECT_EQ(heap.verify_integrity(), 0u);
+}
+
+TEST(KernelBugfixTest, PageAllocatorMultiPageAndO1DoubleFree) {
+    alignas(4096) static uint8_t pool[8 * PageAllocator::PAGE_SIZE];
+    auto& pa = PageAllocator::instance();
+    pa.init(pool, sizeof(pool));
+    ASSERT_EQ(pa.get_total_pages(), 8u);
+
+    // Allocate 3 contiguous pages
+    void* run3 = pa.alloc_pages(3);
+    ASSERT_NE(run3, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(run3) % PageAllocator::PAGE_SIZE, 0u);
+    EXPECT_EQ(pa.get_free_pages(), 5u);
+
+    // Requesting 6 contiguous pages when only 5 remain must fail cleanly
+    EXPECT_EQ(pa.alloc_pages(6), nullptr);
+    EXPECT_EQ(pa.get_free_pages(), 5u);
+
+    // Double-freeing a page inside the run must be rejected in O(1)
+    pa.free_pages(run3, 3);
+    EXPECT_EQ(pa.get_free_pages(), 8u);
+    pa.free_page(run3);
+    EXPECT_EQ(pa.get_free_pages(), 8u);
+}
+
+TEST(KernelBugfixTest, MemoryPoolIsrSafeUsageAccounting) {
+    MemoryPool<uint64_t, 4> pool;
+    EXPECT_EQ(pool.get_capacity(), 4u);
+    EXPECT_EQ(pool.get_used_count(), 0u);
+    EXPECT_EQ(pool.get_free_count(), 4u);
+
+    uint64_t* a = pool.allocate();
+    uint64_t* b = pool.allocate();
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    EXPECT_EQ(pool.get_used_count(), 2u);
+    EXPECT_EQ(pool.get_free_count(), 2u);
+
+    pool.deallocate(a);
+    EXPECT_EQ(pool.get_used_count(), 1u);
+    // Double-free must not underflow used_count_
+    pool.deallocate(a);
+    EXPECT_EQ(pool.get_used_count(), 1u);
+    pool.deallocate(b);
+    EXPECT_EQ(pool.get_used_count(), 0u);
+    EXPECT_EQ(pool.get_free_count(), 4u);
 }

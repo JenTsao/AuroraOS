@@ -1,6 +1,7 @@
 #include "../../../boot/interrupts.hpp"
 #include "../../../kernel/task/task.hpp"
 #include "../../../kernel/core/arch_api.hpp"
+#include "../../../kernel/core/panic.hpp"
 #include "../../../kernel/mm/mpu.hpp"
 
 extern "C" {
@@ -129,8 +130,7 @@ uint32_t* trap_handler_c(uint32_t* sp) {
                 }
             }
 
-            uart_puts("[Fatal] Unrecoverable RISC-V Kernel Fault\r\n");
-            while (1) {}
+            auroraos::kernel::panic("rv32", "Unrecoverable RISC-V Kernel Fault", mcause);
         }
     }
 

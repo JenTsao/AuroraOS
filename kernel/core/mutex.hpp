@@ -58,16 +58,22 @@ private:
     static void propagate_priority(TaskControlBlock* start_task) {
         TaskControlBlock* task = start_task;
         int steps = 0;
-        while (task->scheduler.waiting_on_mutex && steps < Scheduler::get_max_tasks()) {
-            Mutex* m = task->scheduler.waiting_on_mutex;
-            TaskControlBlock* owner = m->owner_;
-            if (!owner || owner == start_task)
+        while (task && steps < Scheduler::get_max_tasks()) {
+            TaskControlBlock* next = nullptr;
+            if (task->scheduler.waiting_on_mutex != nullptr) {
+                next = task->scheduler.waiting_on_mutex->owner_;
+            } else if (task->ipc.state == auroraos::kernel::IpcState::ReplyBlocked) {
+                // 跨机制传递性 PIP（Mutex → IPC）：若锁持有者正阻塞在 IPC 服务端应答上，
+                // 继续将优先级传递至 IPC 接收方，消除跨子系统优先级反转。
+                next = Scheduler::instance().get_task_by_id(task->ipc.receiver_id);
+            }
+            if (!next || next == start_task || next == task)
                 break;
 
             if (static_cast<uint8_t>(task->scheduler.current_priority) >
-                static_cast<uint8_t>(owner->scheduler.current_priority)) {
-                Scheduler::instance().set_task_priority(owner->scheduler.id, task->scheduler.current_priority);
-                task = owner;
+                static_cast<uint8_t>(next->scheduler.current_priority)) {
+                Scheduler::instance().set_task_priority(next->scheduler.id, task->scheduler.current_priority);
+                task = next;
             } else {
                 break;
             }
@@ -112,6 +118,8 @@ private:
                 Scheduler::instance().set_task_priority(task->scheduler.id, static_cast<TaskPriority>(max_prio));
                 if (task->scheduler.waiting_on_mutex && task->scheduler.waiting_on_mutex->owner_) {
                     task = task->scheduler.waiting_on_mutex->owner_;
+                } else if (task->ipc.state == auroraos::kernel::IpcState::ReplyBlocked) {
+                    task = Scheduler::instance().get_task_by_id(task->ipc.receiver_id);
                 } else {
                     break;
                 }
@@ -275,6 +283,16 @@ public:
                     return true;
                 }
 
+                // 若任务已被 SIGKILL 或终止唤醒，立即安全退出等待循环，防止死循环自锁
+                if (current->scheduler.state == TaskState::Terminated ||
+                    (current->security.pending_signals & (1U << SIGKILL)) != 0u) {
+                    wait_queue_.remove(current);
+                    current->scheduler.waiting_on_mutex = nullptr;
+                    if (owner_)
+                        recalculate_priority_chain(owner_);
+                    return false;
+                }
+
                 uint32_t elapsed = TimerManager::instance().get_current_tick() - start_tick;
                 if (timeout_ticks != 0xFFFFFFFF && elapsed >= timeout_ticks) {
                     wait_queue_.remove(current);
@@ -377,6 +395,23 @@ public:
             }
             wake_highest_waiter();
         }
+    }
+
+    // 供 IPC 子系统调用的传递性 PIP 桥接入口（IPC → Mutex / 嵌套 IPC）
+    static void propagate_from(TaskControlBlock* task) {
+        if (!task) {
+            return;
+        }
+        IrqGuard guard;
+        propagate_priority(task);
+    }
+
+    static void recalculate_from(TaskControlBlock* task) {
+        if (!task) {
+            return;
+        }
+        IrqGuard guard;
+        recalculate_priority_chain(task);
     }
 };
 

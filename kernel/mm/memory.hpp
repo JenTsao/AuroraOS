@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include "task.hpp"
 #include "arch_api.hpp"
+#include "../core/panic.hpp"
 #include "../metrics/metrics.hpp"
 
 // =============================================================================
@@ -30,9 +31,14 @@ public:
         BlockHeader* prev_free;  // 空闲双向链表前驱
     };
 
-    static constexpr uint32_t TLSF_MAGIC = 0x544C5346; // "TLSF"
+    static constexpr uint32_t TLSF_MAGIC = 0x544C5346;         // "TLSF"
+    static constexpr uint32_t TLSF_ALIGNED_MAGIC = 0x414C474E; // "ALGN"
 
 private:
+    struct alignas(8) AlignedAllocMeta {
+        uint32_t magic;
+        uint32_t offset;
+    };
 
     // TLSF 分级常数 (适配 32 位嵌入式与 64 位宿主机)
     static constexpr int SL_INDEX_COUNT_LOG2 = 4;
@@ -56,6 +62,7 @@ private:
 
     BlockHeader* head_block = nullptr;
     size_t total_free_memory = 0;
+    size_t min_free_memory = 0;
     size_t total_size = 0;
 
     static void mapping_insert(size_t size, int& fl, int& sl) noexcept {
@@ -169,8 +176,7 @@ public:
         uintptr_t end = reinterpret_cast<uintptr_t>(end_addr);
 
         if (end <= start || end - start < sizeof(BlockHeader) + 8) {
-            Arch::disable_interrupts();
-            while (true) {} // PANIC: heap region too small
+            auroraos::kernel::panic("mm", "heap region too small");
         }
 
         // 8 字节对齐
@@ -198,6 +204,7 @@ public:
 
         total_size = end - start;
         total_free_memory = head_block->size - sizeof(BlockHeader);
+        min_free_memory = total_free_memory;
 
         insert_free_block(head_block);
     }
@@ -208,6 +215,41 @@ public:
 
     size_t get_free_memory() const {
         return total_free_memory;
+    }
+
+    // 历史峰值已用字节数（高水位遥测）
+    size_t get_high_water_mark() const {
+        if (total_size <= sizeof(BlockHeader)) {
+            return 0;
+        }
+        const size_t usable = total_size - sizeof(BlockHeader);
+        return (usable >= min_free_memory) ? (usable - min_free_memory) : 0;
+    }
+
+    // O(1) 位图检索当前最大可分配连续空闲块有效载荷（碎片率遥测）
+    size_t get_largest_free_block() const {
+        IrqGuard lock;
+        if (fl_bitmap == 0) {
+            return 0;
+        }
+        const int fl = Arch::find_highest_bit(fl_bitmap);
+        if (fl < 0 || fl >= FL_INDEX_COUNT || sl_bitmap[fl] == 0) {
+            return 0;
+        }
+        const int sl = Arch::find_highest_bit(sl_bitmap[fl]);
+        if (sl < 0 || sl >= SL_INDEX_COUNT) {
+            return 0;
+        }
+        size_t best = 0;
+        for (const BlockHeader* b = blocks[fl][sl]; b != nullptr; b = b->next_free) {
+            if (b->size > sizeof(BlockHeader)) {
+                const size_t payload = b->size - sizeof(BlockHeader);
+                if (payload > best) {
+                    best = payload;
+                }
+            }
+        }
+        return best;
     }
 
     uintptr_t get_heap_start() const {
@@ -270,6 +312,30 @@ public:
         return p;
     }
 
+    // 过对齐分配（支持 2 的幂对齐，上限 4096B；释放统一经 deallocate）
+    void* allocate_aligned(size_t size, size_t alignment) {
+        if (alignment == 0 || (alignment & (alignment - 1u)) != 0 || alignment > 4096u) {
+            return nullptr;
+        }
+        if (alignment <= 8u) {
+            return allocate(size);
+        }
+        if (size == 0 || size > MAX_TLSF_BLOCK_SIZE - alignment - sizeof(AlignedAllocMeta) - sizeof(BlockHeader)) {
+            return nullptr;
+        }
+        const size_t total = size + alignment + sizeof(AlignedAllocMeta);
+        void* raw = allocate(total);
+        if (!raw) {
+            return nullptr;
+        }
+        const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(raw);
+        const uintptr_t aligned_addr = (raw_addr + sizeof(AlignedAllocMeta) + alignment - 1u) & ~(alignment - 1u);
+        auto* meta = reinterpret_cast<AlignedAllocMeta*>(aligned_addr - sizeof(AlignedAllocMeta));
+        meta->magic = TLSF_ALIGNED_MAGIC;
+        meta->offset = static_cast<uint32_t>(aligned_addr - raw_addr);
+        return reinterpret_cast<void*>(aligned_addr);
+    }
+
 private:
     void* allocate_impl(size_t size) {
         IrqGuard lock; // CP.20: RAII 线程安全保护
@@ -323,6 +389,9 @@ private:
         } else {
             total_free_memory -= (block->size - sizeof(BlockHeader));
         }
+        if (total_free_memory < min_free_memory) {
+            min_free_memory = total_free_memory;
+        }
 
         return reinterpret_cast<void*>(block + 1);
     }
@@ -351,6 +420,24 @@ public:
         uintptr_t heap_end = heap_start + total_size;
         if ((ptr_addr & 7) != 0 || ptr_addr < heap_start + sizeof(BlockHeader) || ptr_addr > heap_end) {
             return; // 非法或未对齐指针，拒绝释放
+        }
+
+        // 识别 allocate_aligned 产生的过对齐块：普通已分配 BlockHeader 尾部
+        // prev_free 恒为 nullptr (0)，不会与 TLSF_ALIGNED_MAGIC 冲突。
+        if (ptr_addr >= heap_start + sizeof(BlockHeader) + sizeof(AlignedAllocMeta)) {
+            auto* meta = reinterpret_cast<AlignedAllocMeta*>(ptr_addr - sizeof(AlignedAllocMeta));
+            if (meta->magic == TLSF_ALIGNED_MAGIC) {
+                const uint32_t off = meta->offset;
+                if (off < sizeof(AlignedAllocMeta) || off > 4096u + sizeof(AlignedAllocMeta) ||
+                    ptr_addr < heap_start + sizeof(BlockHeader) + off) {
+                    return;
+                }
+                meta->magic = 0; // 清零魔数防二次释放
+                ptr_addr -= off;
+                if ((ptr_addr & 7) != 0) {
+                    return;
+                }
+            }
         }
 
         BlockHeader* block = reinterpret_cast<BlockHeader*>(ptr_addr - sizeof(BlockHeader));

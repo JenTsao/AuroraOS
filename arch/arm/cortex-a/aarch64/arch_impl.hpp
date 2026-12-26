@@ -179,8 +179,8 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
         frame[i] = 0;
     }
 
-    frame[30] = reinterpret_cast<uint64_t>(task_entry); // LR (x30)
-    frame[31] = reinterpret_cast<uint64_t>(task_entry); // ELR_EL1 (entry PC)
+    frame[30] = reinterpret_cast<uint64_t>(&aurora_task_exit_trampoline); // LR (x30): safe exit trampoline
+    frame[31] = reinterpret_cast<uint64_t>(task_entry);                   // ELR_EL1 (entry PC)
     frame[32] = 0x00000005;                             // SPSR_EL1: EL1h (M[3:0]=0101b, interrupts enabled)
     frame[33] = top + 272;                              // SP_EL0
 

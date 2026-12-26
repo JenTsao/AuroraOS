@@ -4,10 +4,11 @@
 #include "autoconf.h"
 #endif
 #include "arch_api.hpp"
+#include "../core/panic.hpp"
 
-// std::align_val_t 属于 <new>。裸机工具链不一定提供 libstdc++ 头（RV32 走
+// std::align_val_t / std::nothrow_t 属于 <new>。裸机工具链不一定提供 libstdc++ 头（RV32 走
 // picolibc，无 <new>），故有则用、无则前置声明该标记类型；其底层类型必须与
-// 标准库一致（size_t），否则过对齐 delete 的符号名对不上。
+// 标准库一致（size_t），否则过对齐 new/delete 的符号名对不上。
 #if defined(__has_include)
 #if __has_include(<new>)
 #include <new>
@@ -18,7 +19,11 @@
 #ifndef AURORA_HAS_STD_NEW
 namespace std {
 enum class align_val_t : decltype(sizeof(0));
-}
+
+struct nothrow_t {
+    explicit nothrow_t() = default;
+};
+} // namespace std
 #endif
 
 // 声明链接脚本里暴露的外部边界符号
@@ -29,13 +34,12 @@ extern char* _heap_end;
 
 void* operator new(size_t size) {
 #ifdef CONFIG_NO_DYNAMIC_ALLOCATION
-    Arch::disable_interrupts();
-    while (true) {} // PANIC: Dynamic allocation is disabled
+    (void)size;
+    auroraos::kernel::panic("mm", "operator new called with CONFIG_NO_DYNAMIC_ALLOCATION");
 #else
     void* p = KernelHeap::instance().allocate(size);
     if (!p) {
-        Arch::disable_interrupts();
-        while (true) {} // PANIC: Heap exhausted
+        auroraos::kernel::panic("mm", "KernelHeap OOM in operator new", static_cast<uint32_t>(size));
     }
     return p;
 #endif
@@ -43,15 +47,80 @@ void* operator new(size_t size) {
 
 void* operator new[](size_t size) {
 #ifdef CONFIG_NO_DYNAMIC_ALLOCATION
-    Arch::disable_interrupts();
-    while (true) {} // PANIC: Dynamic allocation is disabled
+    (void)size;
+    auroraos::kernel::panic("mm", "operator new[] called with CONFIG_NO_DYNAMIC_ALLOCATION");
 #else
     void* p = KernelHeap::instance().allocate(size);
     if (!p) {
-        Arch::disable_interrupts();
-        while (true) {} // PANIC: Heap exhausted
+        auroraos::kernel::panic("mm", "KernelHeap OOM in operator new[]", static_cast<uint32_t>(size));
     }
     return p;
+#endif
+}
+
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
+#ifdef CONFIG_NO_DYNAMIC_ALLOCATION
+    (void)size;
+    return nullptr;
+#else
+    return KernelHeap::instance().allocate(size);
+#endif
+}
+
+void* operator new[](size_t size, const std::nothrow_t&) noexcept {
+#ifdef CONFIG_NO_DYNAMIC_ALLOCATION
+    (void)size;
+    return nullptr;
+#else
+    return KernelHeap::instance().allocate(size);
+#endif
+}
+
+void* operator new(size_t size, std::align_val_t align) {
+#ifdef CONFIG_NO_DYNAMIC_ALLOCATION
+    (void)size;
+    (void)align;
+    auroraos::kernel::panic("mm", "aligned operator new called with CONFIG_NO_DYNAMIC_ALLOCATION");
+#else
+    void* p = KernelHeap::instance().allocate_aligned(size, static_cast<size_t>(align));
+    if (!p) {
+        auroraos::kernel::panic("mm", "KernelHeap OOM in aligned operator new", static_cast<uint32_t>(size));
+    }
+    return p;
+#endif
+}
+
+void* operator new[](size_t size, std::align_val_t align) {
+#ifdef CONFIG_NO_DYNAMIC_ALLOCATION
+    (void)size;
+    (void)align;
+    auroraos::kernel::panic("mm", "aligned operator new[] called with CONFIG_NO_DYNAMIC_ALLOCATION");
+#else
+    void* p = KernelHeap::instance().allocate_aligned(size, static_cast<size_t>(align));
+    if (!p) {
+        auroraos::kernel::panic("mm", "KernelHeap OOM in aligned operator new[]", static_cast<uint32_t>(size));
+    }
+    return p;
+#endif
+}
+
+void* operator new(size_t size, std::align_val_t align, const std::nothrow_t&) noexcept {
+#ifdef CONFIG_NO_DYNAMIC_ALLOCATION
+    (void)size;
+    (void)align;
+    return nullptr;
+#else
+    return KernelHeap::instance().allocate_aligned(size, static_cast<size_t>(align));
+#endif
+}
+
+void* operator new[](size_t size, std::align_val_t align, const std::nothrow_t&) noexcept {
+#ifdef CONFIG_NO_DYNAMIC_ALLOCATION
+    (void)size;
+    (void)align;
+    return nullptr;
+#else
+    return KernelHeap::instance().allocate_aligned(size, static_cast<size_t>(align));
 #endif
 }
 
@@ -75,12 +144,7 @@ void operator delete[](void* ptr, size_t size) noexcept {
     KernelHeap::instance().deallocate(ptr);
 }
 
-// C++17 过对齐类型（alignof 超过默认 new 对齐，例如 virtio 驱动里 alignas(4096)
-// 的描述符环）的销毁路径。GCC 为这类类型的虚析构函数生成 deleting destructor
-// 时会无条件引用带 std::align_val_t 的 delete，即使对象从不走 new 表达式 ——
-// 缺符号的表现是链接期 "undefined reference to operator delete(void*, unsigned
-// long, std::align_val_t)"。内核不做过对齐堆分配（此类对象均为静态或板级实例），
-// 故这里只补符号对齐、归还路径与普通 delete 一致。
+// C++17 过对齐类型释放路径，与 allocate_aligned / aligned operator new 配套。
 void operator delete(void* ptr, std::align_val_t) noexcept {
     KernelHeap::instance().deallocate(ptr);
 }

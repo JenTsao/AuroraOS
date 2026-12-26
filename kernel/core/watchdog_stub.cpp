@@ -30,3 +30,17 @@ __attribute__((weak)) void kernel_cleanup_task_timers(uint32_t) {}
 
 // Mutex 子系统未链接时的空实现；kernel/core/mutex.cpp 提供强实现。
 __attribute__((weak)) void kernel_release_task_mutexes(uint32_t) {}
+
+// Power/WakeLock 子系统默认清理钩子（未启用电源管理时为空操作，避免拉入冗余代码）。
+#if defined(CONFIG_POWER_MANAGEMENT)
+#include "power/wake_lock_registry.hpp"
+
+extern "C" void kernel_release_task_wakelocks(uint32_t task_id) {
+    WakeLockRegistry::instance().release_all(task_id);
+}
+#else
+__attribute__((weak)) void kernel_release_task_wakelocks(uint32_t) {}
+#endif
+
+// Tickless 全局时钟补偿默认弱实现；boot/interrupts.cpp 提供强实现。
+__attribute__((weak)) void kernel_compensate_global_ticks(uint32_t) {}

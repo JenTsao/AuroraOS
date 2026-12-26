@@ -3,6 +3,7 @@
 #include "task.hpp"
 #include "syscall.hpp"
 #include "../kernel/core/syscall_dispatcher.hpp"
+#include "../kernel/core/panic.hpp"
 #include "timer.hpp"
 #include "work_queue.hpp"
 #include "mpu.hpp"
@@ -52,6 +53,21 @@ void pendsv_metrics_hook() {
 
 // 系统 Tick 计数器（全局可见，供 lwIP OSAL 等读取系统时间）
 volatile uint32_t tick_count = 0;
+
+// 供 Scheduler::compensate_ticks() 在 Tickless 唤醒后同步补偿全局时钟与帧调度器
+extern "C" void kernel_compensate_global_ticks(uint32_t skipped_ticks) {
+    tick_count += skipped_ticks;
+    g_sw_cycle_count += skipped_ticks;
+    FrameSchedulerV2::instance().on_tick(skipped_ticks);
+}
+
+// 任务入口函数返回时的安全兜底跳板（防止返回非法 LR=0xFFFFFFFD / ra=0 触发 Fault）
+extern "C" [[noreturn]] void aurora_task_exit_trampoline(void) {
+    sys_exit();
+    while (true) {
+        Arch::wait_for_interrupt();
+    }
+}
 
 extern "C" {
 // ================================================================
@@ -120,13 +136,13 @@ void MemManage_Handler(void) {
 
     TaskControlBlock* current = Scheduler::instance().get_current_tcb();
     if (!current) {
-        while (true) {}
+        auroraos::kernel::panic("fault", "MemManage without active task", cfsr_val);
     }
     Scheduler::instance().terminate_task(current->scheduler.id);
     Scheduler::instance().schedule();
     // 若无可切换的其它就绪任务，必须停机而非返回原违规指令引发无限 MemManage 循环
     if (g_next_tcb_ptr == nullptr || g_next_tcb_ptr == current) {
-        while (true) {}
+        auroraos::kernel::panic("fault", "MemManage: no runnable task left", cfsr_val);
     }
     return;
 }
@@ -196,7 +212,7 @@ static void aurora_dump_cfsr(uint32_t cfsr) {
     uart_puts("\r\n");
 }
 
-static void aurora_dump_fault_context() {
+static void aurora_dump_fault_context(const InterruptFrame* frame, uint32_t exc_return) {
     constexpr uint32_t kCfsrAddr = 0xE000ED28U;
     constexpr uint32_t kHfsrAddr = 0xE000ED2CU;
     constexpr uint32_t kBfarAddr = 0xE000ED38U;
@@ -238,13 +254,13 @@ static void aurora_dump_fault_context() {
     aurora_dbg_print_hex(aurora_fault_read_msp());
     uart_puts("  PSP  = ");
     aurora_dbg_print_hex(aurora_fault_read_psp());
-    uart_puts("\r\n");
+    uart_puts("  EXC_RET = ");
+    aurora_dbg_print_hex(exc_return);
+    uart_puts((exc_return & 0x4u) ? " (PSP/Thread)\r\n" : " (MSP/Handler)\r\n");
 
-    // 硬件压栈的 8 字异常帧，布局与 InterruptFrame 完全一致。
-    // HardFault 由异常向量直接进入，默认运行在 MSP 上，故帧首地址即 MSP。
-    // 线程态用 PSP 时的故障（帧在 PSP）会被下面的 PSP 打印暴露出来，
-    // 便于判断本次是否取错了帧。
-    const InterruptFrame* frame = reinterpret_cast<const InterruptFrame*>(aurora_fault_read_msp());
+    if (!frame) {
+        return;
+    }
 
     uart_puts("  --- stacked exception frame ---\r\n");
     uart_puts("  R0  = ");
@@ -263,7 +279,6 @@ static void aurora_dump_fault_context() {
 
     uart_puts("  LR  = ");
     aurora_dbg_print_hex(frame->lr);
-    // 压栈的 LR 存的是 EXC_RETURN（bit4 == 0 表示 FPU 帧活跃，1 表示无 FPU 帧）
     if ((frame->lr & 0xFFFFFFF0u) == 0xFFFFFFF0u) {
         uart_puts("  <EXC_RETURN: ");
         uart_puts((frame->lr & 0x4u) ? "thread/PSP, " : "handler/MSP, ");
@@ -283,63 +298,107 @@ static void aurora_dump_fault_context() {
     uart_puts("\r\n");
 }
 
-void HardFault_Handler(void) {
-    uart_puts("\r\n[HardFault_Handler] Hard Fault Detected! System Halted.\r\n");
-    aurora_dump_fault_context();
-    while (1) {}
-}
-
-// BusFault / UsageFault were previously bound to the silent Default_Handler
-// (infinite loop) in boot.S, so any fault there produced a silent hang with
-// no output. Wire them to diagnostic printers so HIL/CI failures are visible.
-void BusFault_Handler(void) {
-    volatile uint32_t* cfsr = reinterpret_cast<volatile uint32_t*>(0xE000ED28U);
-    volatile uint32_t* bfar = reinterpret_cast<volatile uint32_t*>(0xE000ED38U);
-    uint32_t cfsr_val = *cfsr;
-    uint32_t bfar_val = *bfar;
-    uart_puts("\r\n[BusFault_Handler] Bus Fault Detected! \r\n");
-    uart_puts("CFSR = ");
-    aurora_dbg_print_hex(cfsr_val);
-    uart_puts("\r\n");
-    uart_puts("BFAR = ");
-    aurora_dbg_print_hex(bfar_val);
-    uart_puts("\r\n");
-    while (1) {}
-}
-
-void UsageFault_Handler(void) {
-    volatile uint32_t* cfsr = reinterpret_cast<volatile uint32_t*>(0xE000ED28U);
-    uint32_t cfsr_val = *cfsr;
-    uart_puts("\r\n[UsageFault_Handler] Usage Fault Detected! \r\n");
-    uart_puts("CFSR = ");
-    aurora_dbg_print_hex(cfsr_val);
-    uart_puts("\r\n");
-    while (1) {}
-}
-
-void NMI_Handler(void) {
-    uart_puts("\r\n[NMI_Handler] Non-Maskable Interrupt! System Halted.\r\n");
-    while (1) {}
-}
-#else
-// ARMv6-M (Cortex-M0+): MemManage/BusFault/UsageFault 全部合并到 HardFault
-// 由 boot.S 中的 HardFault_Handler 汇编入口调用此 C 函数
-extern "C" void MemManage_Handler_C(uint32_t cfsr_val) {
-    uart_puts("\r\n[HardFault] Fault on Cortex-M0+ (all faults collapse here) \r\n");
-    uart_puts("CFSR = ");
-    aurora_dbg_print_hex(cfsr_val);
-    uart_puts("\r\n");
-    uart_puts("Access Denied! Offending thread terminated by kernel.\r\n");
-
+static bool aurora_try_isolate_user_fault(uint32_t exc_return) {
+    // 仅当故障源自 Thread/PSP 且当前任务为非特权 User 任务时允许隔离终止，
+    // 内核/Handler 态故障必须走 panic 停机，禁止带病继续运行。
+    if ((exc_return & 0x4u) == 0u) {
+        return false;
+    }
     TaskControlBlock* current = Scheduler::instance().get_current_tcb();
-    if (!current) {
-        while (true) {}
+    if (!current || current->privilege != static_cast<uint32_t>(TaskPrivilege::User)) {
+        return false;
     }
     Scheduler::instance().terminate_task(current->scheduler.id);
     Scheduler::instance().schedule();
-    if (g_next_tcb_ptr == nullptr || g_next_tcb_ptr == current) {
-        while (true) {}
+    return (g_next_tcb_ptr != nullptr && g_next_tcb_ptr != current);
+}
+
+extern "C" __attribute__((used)) void HardFault_Handler_C(const InterruptFrame* frame, uint32_t exc_return) {
+    uart_puts("\r\n[HardFault_Handler] Hard Fault Detected!\r\n");
+    aurora_dump_fault_context(frame, exc_return);
+    auroraos::kernel::panic("fault", "HardFault", frame ? frame->pc : 0u);
+}
+
+__attribute__((naked)) void HardFault_Handler(void) {
+    __asm__ volatile("tst lr, #4 \n\t"
+                     "ite eq \n\t"
+                     "mrseq r0, msp \n\t"
+                     "mrsne r0, psp \n\t"
+                     "mov r1, lr \n\t"
+                     "b HardFault_Handler_C \n\t");
+}
+
+extern "C" __attribute__((used)) void BusFault_Handler_C(const InterruptFrame* frame, uint32_t exc_return) {
+    volatile uint32_t* cfsr = reinterpret_cast<volatile uint32_t*>(0xE000ED28U);
+    const uint32_t cfsr_val = *cfsr;
+    *cfsr = cfsr_val; // W1C 清除故障锁存位
+    uart_puts("\r\n[BusFault_Handler] Bus Fault Detected!\r\n");
+    aurora_dump_fault_context(frame, exc_return);
+    if (aurora_try_isolate_user_fault(exc_return)) {
+        uart_puts("Offending user task terminated by kernel.\r\n");
+        return;
     }
+    auroraos::kernel::panic("fault", "BusFault", cfsr_val);
+}
+
+__attribute__((naked)) void BusFault_Handler(void) {
+    __asm__ volatile("tst lr, #4 \n\t"
+                     "ite eq \n\t"
+                     "mrseq r0, msp \n\t"
+                     "mrsne r0, psp \n\t"
+                     "mov r1, lr \n\t"
+                     "b BusFault_Handler_C \n\t");
+}
+
+extern "C" __attribute__((used)) void UsageFault_Handler_C(const InterruptFrame* frame, uint32_t exc_return) {
+    volatile uint32_t* cfsr = reinterpret_cast<volatile uint32_t*>(0xE000ED28U);
+    const uint32_t cfsr_val = *cfsr;
+    *cfsr = cfsr_val;
+    uart_puts("\r\n[UsageFault_Handler] Usage Fault Detected!\r\n");
+    aurora_dump_fault_context(frame, exc_return);
+    if (aurora_try_isolate_user_fault(exc_return)) {
+        uart_puts("Offending user task terminated by kernel.\r\n");
+        return;
+    }
+    auroraos::kernel::panic("fault", "UsageFault", cfsr_val);
+}
+
+__attribute__((naked)) void UsageFault_Handler(void) {
+    __asm__ volatile("tst lr, #4 \n\t"
+                     "ite eq \n\t"
+                     "mrseq r0, msp \n\t"
+                     "mrsne r0, psp \n\t"
+                     "mov r1, lr \n\t"
+                     "b UsageFault_Handler_C \n\t");
+}
+
+void NMI_Handler(void) {
+    auroraos::kernel::panic("fault", "Non-Maskable Interrupt");
+}
+#else
+// ARMv6-M (Cortex-M0+): MemManage/BusFault/UsageFault 全部合并到 HardFault
+// 由 cm0plus/boot.S 中的 HardFault_Handler 汇编入口传入真实异常栈帧与 EXC_RETURN
+extern "C" __attribute__((used)) void MemManage_Handler_C(const InterruptFrame* frame, uint32_t exc_return) {
+    uart_puts("\r\n[HardFault] Fault on Cortex-M0+\r\n");
+    if (frame) {
+        uart_puts("  PC = ");
+        aurora_dbg_print_hex(frame->pc);
+        uart_puts("  LR = ");
+        aurora_dbg_print_hex(frame->lr);
+        uart_puts("\r\n");
+    }
+
+    // 仅当故障发生于 Thread/PSP 用户任务时隔离终止；内核/MSP 故障直接 panic
+    TaskControlBlock* current = Scheduler::instance().get_current_tcb();
+    if ((exc_return & 0x4u) != 0u && current && current->privilege == static_cast<uint32_t>(TaskPrivilege::User)) {
+        uart_puts("Access Denied! Offending user thread terminated by kernel.\r\n");
+        Scheduler::instance().terminate_task(current->scheduler.id);
+        Scheduler::instance().schedule();
+        if (g_next_tcb_ptr != nullptr && g_next_tcb_ptr != current) {
+            return;
+        }
+    }
+    auroraos::kernel::panic("fault", "Unrecoverable Cortex-M0+ HardFault", frame ? frame->pc : 0u);
 }
 #endif
 }
@@ -376,9 +435,8 @@ void SysTick_Handler(void) {
     {
         WatchdogDriver* wdt = WatchdogManager::instance().get_driver();
         if (wdt && wdt->on_tick()) {
-            uart_puts("\r\n[FATAL] Software watchdog timeout! System halted.\r\n");
             WatchdogManager::instance().disable();
-            while (true) {}
+            auroraos::kernel::panic("watchdog", "Software watchdog timeout");
         }
     }
 #endif

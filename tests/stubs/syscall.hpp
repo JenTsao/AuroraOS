@@ -85,7 +85,11 @@ void sys_print(const char* str);
 
 inline void sys_yield() noexcept {}
 
-inline void sys_sleep(uint32_t ticks) noexcept {}
+inline void sys_sleep(uint32_t ticks) noexcept {
+    (void)ticks;
+}
+
+inline void sys_exit() noexcept {}
 
 inline void sys_cap_copy(uint32_t src_slot, uint32_t dst_slot, uint32_t new_rights) noexcept {}
 

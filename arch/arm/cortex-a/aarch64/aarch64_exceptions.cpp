@@ -2,6 +2,8 @@
 #include "../../../boot/uart.h"
 #include "../../../kernel/task/task.hpp"
 #include "../../../kernel/core/syscall_dispatcher.hpp"
+#include "../../../kernel/core/panic.hpp"
+#include "../../../kernel/interrupt/irq.hpp"
 #include "../../../kernel/mm/mmu.hpp"
 #include "../gic/gic.hpp"
 #include "syscall.hpp"
@@ -66,11 +68,10 @@ extern "C" InterruptFrame* irq_handler_c(InterruptFrame* frame) {
         // 电平触发定时器必须重装 CNTP_TVAL_EL0 才能撤销中断线，否则陷入无限中断风暴
         Arch::systick_init(1000);
         SysTick_Handler();
-    } else if (int_id == 33u) { // PL011 UART on QEMU virt is SPI 1 (32+1=33)
-        // UART handler
-    } else {
-        // Unhandled interrupt
-        uart_puts("[AArch64] Unhandled IRQ\n");
+    } else if (!auroraos::kernel::IrqManager::instance().dispatch(int_id)) {
+        if (int_id != 33u) {
+            uart_puts("[AArch64] Unhandled IRQ\n");
+        }
     }
 
     InterruptFrame* next_frame = complete_context_switch(frame);
@@ -127,9 +128,7 @@ extern "C" InterruptFrame* sync_handler_c(InterruptFrame* frame) {
         }
     }
 
-    uart_puts("[AArch64] FATAL: Unrecoverable Synchronous Exception\r\n");
-    while (1)
-        ;
+    auroraos::kernel::panic("aarch64", "Unrecoverable Synchronous Exception", static_cast<uint32_t>(esr));
 }
 
 extern "C" void error_handler_c(InterruptFrame* frame) {
@@ -142,6 +141,5 @@ extern "C" void error_handler_c(InterruptFrame* frame) {
     uart_puts(" ELR=");
     print_hex64(frame ? frame->elr : 0ULL);
     uart_puts("\r\n");
-    while (1)
-        ;
+    auroraos::kernel::panic("aarch64", "SError", static_cast<uint32_t>(esr));
 }

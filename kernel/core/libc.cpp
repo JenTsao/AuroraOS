@@ -110,6 +110,7 @@ int* __errno_location() {
 
 // Wrapper for sys_print to be callable from C code (like lwIP)
 #include "syscall.hpp"
+#include "panic.hpp"
 
 void sys_print_c(const char* str) {
     sys_print(str);
@@ -129,8 +130,7 @@ extern "C" void kernel_uart_print(const char* str) {
 void* malloc(size_t size) {
 #ifdef CONFIG_NO_DYNAMIC_ALLOCATION
     (void)size;
-    Arch::disable_interrupts();
-    while (true) {} // PANIC: Dynamic allocation is disabled
+    auroraos::kernel::panic("mm", "malloc called with CONFIG_NO_DYNAMIC_ALLOCATION");
 #else
     return KernelHeap::instance().allocate(size);
 #endif

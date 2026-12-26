@@ -53,34 +53,15 @@ void Endpoint::settle_ipc_return_slot(TaskControlBlock* task) {
     }
 }
 
-// 重新计算并同步接收方任务的动态优先级 (用于 PIP 释放)
+// 重新计算并同步接收方任务及其上游等待链（Mutex / 嵌套 IPC）的动态优先级 (用于 PIP 释放)
 static void recalculate_receiver_priority(TaskControlBlock* receiver) {
     if (!receiver)
         return;
 
-    uint8_t max_prio = static_cast<uint8_t>(receiver->scheduler.base_priority);
-
-    // 扫描所有等待本 receiver 应答的发送方 (处于 ReplyBlocked 状态)
-    int total_tasks = Scheduler::instance().get_task_count();
-    for (int i = 0; i < total_tasks; i++) {
-        TaskControlBlock* t = Scheduler::instance().get_task(i);
-        if (t && t->ipc.state == IpcState::ReplyBlocked && t->ipc.receiver_id == receiver->scheduler.id) {
-            uint8_t sender_prio = static_cast<uint8_t>(t->scheduler.current_priority);
-            if (sender_prio > max_prio) {
-                max_prio = sender_prio;
-            }
-        }
-    }
-
-    // 【PIP 双通道合流】receiver 若持有互斥锁，其锁 PIP 贡献（天花板协议 +
-    // 等待者继承）不得被 IPC 应答路径打回，否则高优先级锁等待者将失去保障。
-    uint8_t mutex_prio = Mutex::held_priority_contribution(receiver);
-    if (mutex_prio > max_prio) {
-        max_prio = mutex_prio;
-    }
-
-    // 恢复/同步 receiver 的当前调度优先级
-    Scheduler::instance().set_task_priority(receiver->scheduler.id, static_cast<TaskPriority>(max_prio));
+    // 复用 Mutex::recalculate_from：同时合流 base_priority、所有持有互斥锁
+    // （IPCP 天花板 + 等待者 PIP）及所有等待本任务应答的 ReplyBlocked 发送方，
+    // 并沿 waiting_on_mutex / ReplyBlocked 链向上游传播。
+    Mutex::recalculate_from(receiver);
 }
 
 IpcStatus Endpoint::call(TaskControlBlock* sender, void* msg, uint32_t len,
@@ -153,10 +134,12 @@ IpcStatus Endpoint::call(TaskControlBlock* sender, void* msg, uint32_t len,
         sender->scheduler.sleep_ticks = (timeout_ticks == IPC_TIMEOUT_INFINITE) ? 0 : timeout_ticks;
         Scheduler::instance().set_task_state(sender->scheduler.id, TaskState::Blocked_On_Notify);
 
-        // 【PIP 优先级继承】若发送方优先级高于接收方，接收方继承发送方的动态优先级
+        // 【PIP 优先级继承】若发送方优先级高于接收方，接收方继承发送方的动态优先级，
+        // 并沿 Mutex / 嵌套 IPC 链继续传递性提权。
         if (static_cast<uint8_t>(sender->scheduler.current_priority) >
             static_cast<uint8_t>(receiver->scheduler.current_priority)) {
             Scheduler::instance().set_task_priority(receiver->scheduler.id, sender->scheduler.current_priority);
+            Mutex::propagate_from(receiver);
         }
 
         // 唤醒 receiver
@@ -225,10 +208,12 @@ IpcStatus Endpoint::receive(TaskControlBlock* receiver, void* msg_buf, uint32_t 
         sender->ipc.status = IpcStatus::Blocked;
         Scheduler::instance().set_task_state(sender->scheduler.id, TaskState::Blocked_On_Notify);
 
-        // 【PIP 优先级继承】若发送方优先级高于接收方，接收方继承发送方的动态优先级
+        // 【PIP 优先级继承】若发送方优先级高于接收方，接收方继承发送方的动态优先级，
+        // 并沿 Mutex / 嵌套 IPC 链继续传递性提权。
         if (static_cast<uint8_t>(sender->scheduler.current_priority) >
             static_cast<uint8_t>(receiver->scheduler.current_priority)) {
             Scheduler::instance().set_task_priority(receiver->scheduler.id, sender->scheduler.current_priority);
+            Mutex::propagate_from(receiver);
         }
 
         return IpcStatus::Ok;

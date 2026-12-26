@@ -137,9 +137,10 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
     top[32] = 0x1880;                                 // mstatus: MPP=3 (M-mode), MPIE=1
     top[31] = reinterpret_cast<uint32_t>(task_entry); // mepc
 
-    // Zero init x1-x31
+    // Zero init x1-x31, then set x1 (ra) to safe task-exit trampoline
     for (int i = 0; i <= 30; i++)
         top[i] = 0;
+    top[0] = reinterpret_cast<uint32_t>(&aurora_task_exit_trampoline); // x1 (ra)
 
     return top;
 }

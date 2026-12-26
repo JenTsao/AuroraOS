@@ -28,6 +28,7 @@
 #endif
 
 #include "task.hpp" // Provides TaskControlBlock, Scheduler (resolved via stubs/ path)
+#include "../../kernel/core/power/wake_lock_registry.hpp"
 #include "../../metrics/metrics.hpp"
 
 // ---------------------------------------------------------------------------
@@ -130,6 +131,18 @@ void watchdog_feed(uint32_t /*task_priority*/) {}
 
 // System tick counter — normally defined in boot/interrupts.cpp
 volatile uint32_t tick_count = 0;
+
+extern "C" void kernel_compensate_global_ticks(uint32_t skipped_ticks) {
+    tick_count += skipped_ticks;
+}
+
+extern "C" void kernel_release_task_wakelocks(uint32_t task_id) {
+    WakeLockRegistry::instance().release_all(task_id);
+}
+
+extern "C" [[noreturn]] void aurora_task_exit_trampoline(void) {
+    while (true) {}
+}
 
 #include <stdio.h>
 

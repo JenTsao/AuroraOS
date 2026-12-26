@@ -29,6 +29,13 @@ extern "C" void kernel_cleanup_task_timers(uint32_t task_id);
 // task and detaches it from any mutex wait queue (termination safety cleanup).
 extern "C" void kernel_release_task_mutexes(uint32_t task_id);
 
+// Weak default: no-op if power/wakelock subsystem is not linked.
+// Releases all WakeLocks held by a terminating task to prevent permanent sleep locks.
+extern "C" void kernel_release_task_wakelocks(uint32_t task_id);
+
+// Weak default: advances global tick_count / frame scheduler after Tickless sleep.
+extern "C" void kernel_compensate_global_ticks(uint32_t skipped_ticks);
+
 // ============================================================
 // 1. 定义标准 RTOS 优先级阶梯 (0 ~ 31，数值越大，优先级越高)
 //    遵循 C++ Core Guidelines Enum.3: 使用 enum class 强类型枚举
@@ -486,6 +493,9 @@ public:
                                   TaskPriority prio = TaskPriority::Normal, uint8_t size_pow2 = 0,
                                   TaskPrivilege priv = TaskPrivilege::Kernel,
                                   uint8_t subregion_disable = 0) { // 默认为内核特权
+        // 在开中断的线程上下文回收之前由 ISR/terminate_task 延迟排队的虚拟地址空间对象
+        reclaim_deferred_vasp();
+
         IrqGuard guard;
 
         int free_idx = -1;
@@ -694,6 +704,15 @@ public:
         target.security.pending_signals |= (1U << sig);
         if (target.scheduler.state == TaskState::Sleeping) {
             target.scheduler.sleep_ticks = 0;
+            set_task_state(target.scheduler.id, TaskState::Ready);
+        } else if (target.scheduler.state == TaskState::Suspended && sig == SIGKILL) {
+            // SIGKILL 必须能终止无限期阻塞在 Mutex/Semaphore 等 WaitQueue 上的 Suspended 任务：
+            // 先从等待队列安全解链，再唤醒进入 Ready 让 dispatch_signals 执行终止与资源清理。
+            if (target.scheduler.waiting_queue != nullptr) {
+                target.scheduler.waiting_queue->remove(&target);
+                target.scheduler.waiting_queue = nullptr;
+            }
+            target.scheduler.waiting_on_mutex = nullptr;
             set_task_state(target.scheduler.id, TaskState::Ready);
         } else if (target.scheduler.state == TaskState::Blocked_On_Notify) {
             if (target.ipc.waiting_endpoint != nullptr) {
@@ -998,7 +1017,8 @@ public:
                 }
             }
         }
-        // 注意：全局的系统 tick 计数器也需要加上 skipped_ticks
+        // 同步补偿全局 tick_count、软件周期计数与帧调度器
+        kernel_compensate_global_ticks(skipped_ticks);
     }
 
     // 遵循 F.16: 返回裸指针仅表示非所有权观察（调度器拥有 TCB 数组）
@@ -1073,8 +1093,9 @@ public:
             tcb->scheduler.waiting_queue = nullptr;
         }
 
-        // 4. Clean up allocated timers for this task
+        // 4. Clean up allocated timers and WakeLocks for this task
         kernel_cleanup_task_timers(tcb->scheduler.id);
+        kernel_release_task_wakelocks(tcb->scheduler.id);
 
         // 5. 释放该任务 CSpace 中的所有能力对象引用
         for (uint32_t i = 0; i < static_cast<uint32_t>(auroraos::kernel::MAX_CSPACE_SLOTS); ++i) {
@@ -1084,12 +1105,35 @@ public:
         tcb->security.pending_signals = 0;
         tcb->scheduler.sleep_ticks = 0;
 
-        // 6. Clean up virtual address space if allocated
+        // 6. 延迟回收虚拟地址空间对象：release_task_resources 可能运行在 IrqGuard
+        //    或 SysTick/MemManage ISR 内，严禁在此直接调用堆 delete（AGENTS.md §12/§16）。
         if (tcb->memory.vasp) {
-            delete tcb->memory.vasp;
+            if (deferred_vasp_count_ < MAX_TASKS) {
+                deferred_vasp_[deferred_vasp_count_++] = tcb->memory.vasp;
+            }
             tcb->memory.vasp = nullptr;
             tcb->memory.pgdir_base = 0;
         }
+    }
+
+    // 在开中断的线程上下文回收延迟释放的 VirtualAddressSpace 对象
+    void reclaim_deferred_vasp() {
+        while (true) {
+            auroraos::kernel::VirtualAddressSpace* vasp = nullptr;
+            {
+                IrqGuard guard;
+                if (deferred_vasp_count_ == 0) {
+                    break;
+                }
+                vasp = deferred_vasp_[--deferred_vasp_count_];
+                deferred_vasp_[deferred_vasp_count_] = nullptr;
+            }
+            delete vasp;
+        }
+    }
+
+    uint32_t get_pending_deferred_vasp_count() const noexcept {
+        return deferred_vasp_count_;
     }
 
     // =====================================================================
@@ -1110,19 +1154,23 @@ public:
     }
 
     void free_task(TaskControlBlock* tcb) {
-        IrqGuard guard;
-        if (!tcb)
-            return;
+        {
+            IrqGuard guard;
+            if (!tcb)
+                return;
 
-        release_task_resources(tcb, auroraos::kernel::IpcStatus::ReceiverDead);
+            release_task_resources(tcb, auroraos::kernel::IpcStatus::ReceiverDead);
 
-        // Remove from ready queues if needed
-        if (tcb->scheduler.state == TaskState::Ready) {
-            remove_ready(tcb->scheduler.id);
+            // Remove from ready queues if needed
+            if (tcb->scheduler.state == TaskState::Ready) {
+                remove_ready(tcb->scheduler.id);
+            }
+
+            // Update state to Unallocated so it can be recycled
+            tcb->scheduler.state = TaskState::Unallocated;
         }
-
-        // Update state to Unallocated so it can be recycled
-        tcb->scheduler.state = TaskState::Unallocated;
+        // 在退出 IrqGuard 后的非临界区回收虚拟地址空间（避免在关中断下调用堆 delete）
+        reclaim_deferred_vasp();
     }
 
     // Testing hook
@@ -1227,6 +1275,8 @@ private:
     uint32_t total_switches_ = 0;
     uint32_t active_ticks_ = 0;
     uint32_t idle_ticks_ = 0;
+    auroraos::kernel::VirtualAddressSpace* deferred_vasp_[MAX_TASKS]{};
+    uint8_t deferred_vasp_count_ = 0;
 };
 
 inline void TaskControlBlock::destroy() {

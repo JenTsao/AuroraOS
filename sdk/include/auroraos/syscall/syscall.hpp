@@ -120,6 +120,26 @@ inline void sys_sleep(uint32_t ticks) {
 #endif
 }
 
+inline void sys_exit() {
+#if defined(__x86_64__) || defined(__i386__) || defined(_WIN32)
+    // No-op for host tests
+#elif defined(ARCH_RISCV32)
+    __asm__ volatile("li a7, %0\n\t"
+                     "ecall\n\t"
+                     :
+                     : "i"(SYS_EXIT)
+                     : "a7", "memory");
+#elif defined(ARCH_AARCH64) || defined(__aarch64__)
+    __asm__ volatile("mov x8, %0\n\t"
+                     "svc #0\n\t"
+                     :
+                     : "i"(SYS_EXIT)
+                     : "x8", "memory");
+#else
+    __asm__ volatile("svc %0" : : "i"(SYS_EXIT) : "memory");
+#endif
+}
+
 inline void sys_cap_copy(uint32_t src_slot, uint32_t dst_slot, uint32_t new_rights) {
 #if defined(ARCH_RISCV32)
     __asm__ volatile("mv a0, %0\n\t"

@@ -40,7 +40,8 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
     // Exception-return PC must clear bit 0 (Thumb state comes from xPSR.T)
     *top = reinterpret_cast<uint32_t>(task_entry) & ~1u; // PC
     top--;
-    *top = EXC_RETURN_PSP; // LR
+    // 任务入口返回时跳转安全退出跳板（Thumb bx lr 需要 bit0=1）
+    *top = reinterpret_cast<uint32_t>(&aurora_task_exit_trampoline) | 1u; // LR
     top -= 5;              // R12, R3, R2, R1, R0
     top -= 8;              // R11 ~ R4
 

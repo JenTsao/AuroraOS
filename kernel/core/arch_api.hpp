@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
+// 任务入口函数返回时的安全退出跳板（由 boot/interrupts.cpp 提供）
+extern "C" [[noreturn]] void aurora_task_exit_trampoline(void);
+
 // =====================================================================
 // HAL 架构无关接口契约
 // 调度器与内核逻辑层只依赖此处的声明，不感知具体异常返回码、寄存器魔数

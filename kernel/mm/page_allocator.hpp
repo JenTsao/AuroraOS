@@ -12,6 +12,7 @@ namespace kernel {
 class PageAllocator {
 public:
     static constexpr size_t PAGE_SIZE = 4096;
+    static constexpr size_t MAX_BITMAP_PAGES = 2048u; // 覆盖最高 8MB 物理页的 O(1) 位图追踪
 
     static PageAllocator& instance() {
         static PageAllocator allocator;
@@ -19,6 +20,11 @@ public:
     }
 
     void init(void* start_addr, size_t size) {
+        IrqGuard lock;
+        for (size_t i = 0; i < MAX_BITMAP_PAGES / 32u; ++i) {
+            alloc_bitmap_[i] = 0u;
+        }
+
         const uintptr_t raw_start = reinterpret_cast<uintptr_t>(start_addr);
         const uintptr_t raw_end = raw_start + size;
         if (!start_addr || size < PAGE_SIZE || raw_end < raw_start || raw_start > UINTPTR_MAX - (PAGE_SIZE - 1)) {
@@ -70,12 +76,85 @@ public:
         free_list_head_ = reinterpret_cast<void**>(*free_list_head_);
         free_pages_--;
 
+        const size_t idx = (reinterpret_cast<uintptr_t>(allocated) - base_addr_) / PAGE_SIZE;
+        if (idx < MAX_BITMAP_PAGES) {
+            alloc_bitmap_[idx >> 5] |= (1u << (idx & 31u));
+        }
+
         // Zero out the page
         char* p = reinterpret_cast<char*>(allocated);
         for (size_t i = 0; i < PAGE_SIZE; ++i)
             p[i] = 0;
 
         return allocated;
+    }
+
+    // 连续多页分配（用于 DMA 缓冲区或大段映射）：基于位图查找连续空闲页并从空闲链表摘除。
+    void* alloc_pages(size_t count) {
+        if (count == 0) {
+            return nullptr;
+        }
+        if (count == 1u) {
+            return alloc_page();
+        }
+        IrqGuard lock;
+        const size_t tracked = (total_pages_ < MAX_BITMAP_PAGES) ? total_pages_ : MAX_BITMAP_PAGES;
+        if (count > free_pages_ || count > tracked) {
+            return nullptr;
+        }
+
+        size_t run_start = 0;
+        size_t run_len = 0;
+        for (size_t i = 0; i < tracked; ++i) {
+            const bool used = (alloc_bitmap_[i >> 5] & (1u << (i & 31u))) != 0u;
+            if (!used) {
+                if (run_len == 0) {
+                    run_start = i;
+                }
+                ++run_len;
+                if (run_len == count) {
+                    break;
+                }
+            } else {
+                run_len = 0;
+            }
+        }
+        if (run_len < count) {
+            return nullptr;
+        }
+
+        const uintptr_t range_begin = base_addr_ + run_start * PAGE_SIZE;
+        const uintptr_t range_end = range_begin + count * PAGE_SIZE;
+
+        // 从单页空闲链表中摘除这 count 个连续页
+        void** prev = nullptr;
+        void** cur = free_list_head_;
+        while (cur != nullptr) {
+            void** next = reinterpret_cast<void**>(*cur);
+            const uintptr_t addr = reinterpret_cast<uintptr_t>(cur);
+            if (addr >= range_begin && addr < range_end) {
+                if (prev != nullptr) {
+                    *prev = next;
+                } else {
+                    free_list_head_ = next;
+                }
+            } else {
+                prev = cur;
+            }
+            cur = next;
+        }
+
+        for (size_t i = run_start; i < run_start + count; ++i) {
+            alloc_bitmap_[i >> 5] |= (1u << (i & 31u));
+        }
+        free_pages_ -= count;
+
+        char* p = reinterpret_cast<char*>(range_begin);
+        const size_t bytes = count * PAGE_SIZE;
+        for (size_t i = 0; i < bytes; ++i) {
+            p[i] = 0;
+        }
+        return reinterpret_cast<void*>(range_begin);
     }
 
     void free_page(void* page) {
@@ -92,22 +171,38 @@ public:
             return; // 非法指针，拒绝释放
         }
 
-        // 双重释放校验：遍历空闲链表确认该页尚未在列。
-        // 页分配/释放为低频操作，O(n) 扫描可接受；重复释放会使空闲链表
-        // 自环、free_pages_ 虚增，最终导致同一页被重复发出。
-        // 步数以 free_pages_ 为界，链表遭破坏时也能终止。
-        size_t steps = free_pages_;
-        void** it = free_list_head_;
-        while (it != nullptr && steps-- > 0) {
-            if (it == page)
-                return; // Double-free detected
-            it = reinterpret_cast<void**>(*it);
+        // O(1) 位图双重释放校验（覆盖 8MB 以内池）；超出位图范围时退化为有界链表扫描。
+        const size_t idx = (addr - base) / PAGE_SIZE;
+        if (idx < MAX_BITMAP_PAGES) {
+            const uint32_t mask = 1u << (idx & 31u);
+            if ((alloc_bitmap_[idx >> 5] & mask) == 0u) {
+                return; // Double-free detected in O(1)
+            }
+            alloc_bitmap_[idx >> 5] &= ~mask;
+        } else {
+            size_t steps = free_pages_;
+            void** it = free_list_head_;
+            while (it != nullptr && steps-- > 0) {
+                if (it == page)
+                    return; // Double-free detected
+                it = reinterpret_cast<void**>(*it);
+            }
         }
 
         void** p = reinterpret_cast<void**>(page);
         *p = free_list_head_;
         free_list_head_ = p;
         free_pages_++;
+    }
+
+    void free_pages(void* ptr, size_t count) {
+        if (!ptr || count == 0) {
+            return;
+        }
+        const uintptr_t base = reinterpret_cast<uintptr_t>(ptr);
+        for (size_t i = 0; i < count; ++i) {
+            free_page(reinterpret_cast<void*>(base + i * PAGE_SIZE));
+        }
     }
 
     size_t get_free_pages() const {
@@ -125,6 +220,7 @@ private:
     size_t total_pages_{0};
     size_t free_pages_{0};
     void** free_list_head_{nullptr};
+    uint32_t alloc_bitmap_[MAX_BITMAP_PAGES / 32u]{};
 };
 
 } // namespace kernel

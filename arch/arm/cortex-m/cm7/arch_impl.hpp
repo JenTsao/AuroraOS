@@ -54,7 +54,8 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
     // Exception-return PC must clear bit 0 (Thumb state comes from xPSR.T)
     *top = reinterpret_cast<uint32_t>(task_entry) & ~1u; // PC: 任务入口
     top--;
-    *top = EXC_RETURN_PSP; // LR: Thread mode + PSP, 无 FPU 扩展帧
+    // 硬件异常帧 LR：任务函数若返回则进入安全退出跳板（软保存帧的 EXC_RETURN 仍保留 0xFFFFFFFD）
+    *top = reinterpret_cast<uint32_t>(&aurora_task_exit_trampoline) | 1u; // LR
     top--;
     *top = 0x12121212; // R12
     top--;

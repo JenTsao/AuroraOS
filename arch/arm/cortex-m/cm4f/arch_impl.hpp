@@ -234,7 +234,8 @@ inline uint32_t* init_task_stack(uint32_t* stack_top, void (*entry_point)(void))
     stk--;
     *stk = reinterpret_cast<uint32_t>(entry_point) & ~1u; // PC: 任务入口地址
     stk--;
-    *stk = 0xFFFFFFFD; // LR (R14): 设为 EXC_RETURN，表明返回后使用 PSP，并且初始不包含扩展的 FPU 栈帧
+    // 硬件异常帧 LR：任务函数若返回则进入安全退出跳板（软保存帧的 EXC_RETURN 仍保留 0xFFFFFFFD）
+    *stk = reinterpret_cast<uint32_t>(&aurora_task_exit_trampoline) | 1u; // LR (R14)
     stk--;
     *stk = 0x12121212; // R12
     stk--;

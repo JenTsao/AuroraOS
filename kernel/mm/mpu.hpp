@@ -19,13 +19,11 @@
         }                                                                                                              \
     } while (0)
 #else
-extern "C" void uart_puts(const char* s);
+#include "../core/panic.hpp"
 #define KERNEL_ASSERT(cond, msg)                                                                                       \
     do {                                                                                                               \
         if (!(cond)) {                                                                                                 \
-            uart_puts("[KERNEL_ASSERT] " msg "\n");                                                                    \
-            /* Stall — IWDG will force a reset */                                                                      \
-            while (1) {}                                                                                               \
+            auroraos::kernel::panic("assert", msg);                                                                    \
         }                                                                                                              \
     } while (0)
 #endif

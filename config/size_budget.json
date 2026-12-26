@@ -4,9 +4,9 @@
     "lm3s6965-qb": {
       "flash_bytes": 229248,
       "ram_bytes": 65536,
-      "text": 69632,
+      "text": 73728,
       "data": 8192,
-      "bss": 46080
+      "bss": 43008
     },
     "nucleo_l031k6": {
       "flash_bytes": 65536,
@@ -25,9 +25,9 @@
     "qemu_mps2_an500": {
       "flash_bytes": 4194304,
       "ram_bytes": 4194304,
-      "text": 61440,
+      "text": 65536,
       "data": 7168,
-      "bss": 44032
+      "bss": 40960
     },
     "qemu_mps2_an385": {
       "flash_bytes": 4194304,

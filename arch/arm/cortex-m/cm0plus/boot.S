@@ -97,13 +97,21 @@ Default_Handler:
 .thumb_func
 .type HardFault_Handler, %function
 HardFault_Handler:
-    /* ARMv6-M 无 SCB->CFSR 寄存器，传 0 避免读保留地址；保持 MSP 8 字节对齐 */
-    movs r0, #0
-    mov r3, lr
-    push {r2, r3}
-    bl MemManage_Handler_C  /* 调用 C 函数做详细处理 */
-    pop {r2, r3}
-    mov lr, r3
+    /* 根据 EXC_RETURN bit2 抓取真实硬件异常栈帧 (PSP=Thread / MSP=Handler)，
+     * 并保持 MSP 8 字节对齐后传给 MemManage_Handler_C(frame, exc_return)。 */
+    mov r1, lr
+    movs r2, #4
+    tst r1, r2
+    beq 1f
+    mrs r0, psp
+    b 2f
+1:
+    mrs r0, msp
+2:
+    push {r1, r2}
+    bl MemManage_Handler_C
+    pop {r1, r2}
+    mov lr, r1
     bx lr
 
 /* ================================================================

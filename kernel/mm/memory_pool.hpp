@@ -17,7 +17,7 @@ private:
     Slot buffer_[PoolSize];
     uint32_t allocated_[(PoolSize + 31) / 32];
     void* free_list_{nullptr}; // 指向下一个空闲 Slot
-    Mutex pool_mutex_;
+    size_t used_count_{0};
     bool initialized_{false};
 
     // 获取 Slot 内嵌的 next 指针（空闲链表用）
@@ -31,6 +31,7 @@ public:
     }
 
     void init() {
+        IrqGuard lock;
         free_list_ = &buffer_[0];
         for (size_t i = 0; i < PoolSize - 1; ++i) {
             *next_ptr(&buffer_[i]) = &buffer_[i + 1];
@@ -39,15 +40,16 @@ public:
         for (size_t i = 0; i < (PoolSize + 31) / 32; ++i) {
             allocated_[i] = 0;
         }
+        used_count_ = 0;
         initialized_ = true;
     }
 
-    // Allocate a raw slot from the pool in O(1) time
+    // Allocate a raw slot from the pool in O(1) time (ISR-safe via IrqGuard)
     T* allocate() {
+        IrqGuard lock;
         if (!initialized_) {
             init();
         }
-        LockGuard lock(pool_mutex_);
         if (free_list_ == nullptr) {
             return nullptr; // Pool exhausted
         }
@@ -55,10 +57,11 @@ public:
         free_list_ = *next_ptr(slot);
         size_t index = slot - &buffer_[0];
         allocated_[index / 32] |= (1U << (index % 32));
+        ++used_count_;
         return reinterpret_cast<T*>(slot);
     }
 
-    // Deallocate a slot back to the pool in O(1) time
+    // Deallocate a slot back to the pool in O(1) time (ISR-safe via IrqGuard)
     void deallocate(T* ptr) {
         if (!ptr)
             return;
@@ -72,7 +75,7 @@ public:
             return; // 越界或未对齐到槽位边界的内部指针
         }
 
-        LockGuard lock(pool_mutex_);
+        IrqGuard lock;
         Slot* slot = reinterpret_cast<Slot*>(ptr);
         size_t index = slot - &buffer_[0];
 
@@ -81,6 +84,9 @@ public:
             return; // Already free!
         }
         allocated_[index / 32] &= ~(1U << (index % 32));
+        if (used_count_ > 0) {
+            --used_count_;
+        }
 
         // 将 Slot 重新链入空闲链表头部
         *next_ptr(slot) = free_list_;
@@ -106,6 +112,16 @@ public:
 
     size_t get_capacity() const {
         return PoolSize;
+    }
+
+    size_t get_used_count() const {
+        IrqGuard lock;
+        return used_count_;
+    }
+
+    size_t get_free_count() const {
+        IrqGuard lock;
+        return PoolSize - used_count_;
     }
 };
 

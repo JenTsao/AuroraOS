@@ -29,6 +29,13 @@ bool Semaphore::wait(uint32_t timeout_ticks) {
                 return true;
             }
 
+            // SIGKILL / 终止唤醒必须立即退出阻塞循环，防止被杀任务永久停留在 wait()
+            if (current->scheduler.state == TaskState::Terminated ||
+                (current->security.pending_signals & (1U << SIGKILL)) != 0u) {
+                wait_queue_.remove(current);
+                return false;
+            }
+
             uint32_t elapsed = TimerManager::instance().get_current_tick() - start_tick;
             if (timeout_ticks != 0xFFFFFFFF && elapsed >= timeout_ticks) {
                 wait_queue_.remove(current);
