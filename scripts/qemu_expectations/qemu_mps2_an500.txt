@@ -10,7 +10,7 @@ SEND: about
 CHECK-SUCC: auroraOS (Powered by July Microkernel v0.2.0)
 
 # ── Memory / MPU ─────────────────────────────────────────────────────────
-CHECK-SUCC: [Security] MPU Memory Protection Unit Activated.
+CHECK-SUCC: [Security] Cortex-M7 MPU Activated (4MB Code / 4MB SRAM).
 
 # ── Kernel, VFS and service startup ──────────────────────────────────────
 CHECK-SUCC: [Boot] VFS ready
