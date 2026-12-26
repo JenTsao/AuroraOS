@@ -774,10 +774,11 @@ extern "C" void kernel_main(void) {
         sys_print("[Security] ERROR: AArch64 MMU initialization failed!\r\n");
     }
 #elif defined(ARCH_RISCV32)
-    // RISC-V QEMU virt 物理内存位于 0x80000000 (128MB)，为内核配置 M-mode 专有保护，
-    // U-mode 私有栈区由 trap.cpp 在任务切换时通过 PMP 槽位 7 动态更新。
+    // RISC-V QEMU virt 物理内存位于 0x80000000 (128MB)。PMP 编号越小优先级越高，
+    // 因此将兜底的 M-mode 专有保护放在最低优先级槽位 15，确保任务切换时写入
+    // 槽位 7 的 U-mode 私有栈沙盒优先级高于整段内核 RAM 拒绝规则。
     MPU::instance().disable();
-    MPU::instance().configure_region(0, 0x80000000U, 27, MPU::AP_PRIV_RW, false);
+    MPU::instance().configure_region(15, 0x80000000U, 27, MPU::AP_PRIV_RW, false);
     MPU::instance().enable();
     sys_print("[Security] RISC-V PMP Protection Activated (0x80000000, 128MB).\r\n");
 #else

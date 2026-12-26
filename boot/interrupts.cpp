@@ -107,8 +107,9 @@ void SVC_Handler_C(InterruptFrame* frame) {
 }
 
 // ================================================================
-// 内存管理异常处理（捕捉 MPU 违规访问）
+// 内存管理异常处理（捕捉 MPU 违规访问；仅 Cortex-M 使用）
 // ================================================================
+#if !defined(ARCH_AARCH64) && !defined(ARCH_RISCV32)
 static void aurora_dbg_print_hex(uint32_t v) {
     uart_puts("0x");
     for (int shift = 28; shift >= 0; shift -= 4) {
@@ -117,7 +118,7 @@ static void aurora_dbg_print_hex(uint32_t v) {
     }
 }
 
-#if !defined(BOARD_MCU_STM32L031K6) && !defined(ARCH_AARCH64) && !defined(ARCH_RISCV32)
+#if !defined(BOARD_MCU_STM32L031K6)
 // ARMv7-M: MemManage 有独立异常号
 void MemManage_Handler(void) {
     volatile uint32_t* cfsr = reinterpret_cast<volatile uint32_t*>(0xE000ED28U);
@@ -401,6 +402,7 @@ extern "C" __attribute__((used)) void MemManage_Handler_C(const InterruptFrame* 
     auroraos::kernel::panic("fault", "Unrecoverable Cortex-M0+ HardFault", frame ? frame->pc : 0u);
 }
 #endif
+#endif // !ARCH_AARCH64 && !ARCH_RISCV32
 }
 
 // ================================================================

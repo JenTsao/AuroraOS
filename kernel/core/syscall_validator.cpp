@@ -43,10 +43,8 @@ namespace kernel {
 
 constexpr size_t MAX_SYSCALL_USER_PTR_LEN = 16 * 1024 * 1024; // 16MB
 
-bool SyscallValidator::validate_user_ptr(const void* ptr, size_t len,
-                                         uintptr_t task_stack_base,
-                                         size_t task_stack_size,
-                                         bool need_write) noexcept {
+bool SyscallValidator::validate_user_ptr(const void* ptr, size_t len, uintptr_t task_stack_base, size_t task_stack_size,
+                                         bool /*need_write*/) noexcept {
     if (!ptr)
         return false;
 
