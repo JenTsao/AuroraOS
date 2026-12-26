@@ -433,28 +433,44 @@ TEST_F(JsUIBindingTest, WidgetAllocationUnderTightKernelHeapFailsGracefullyWitho
     // 用 32KB 紧约束内核堆模拟 miband8 的堆压力，验证 JS 控件分配预检在耗尽前
     // 抛可捕获 OOM 异常并触发熔断/恢复机制，而不是把宿主系统挂死。
     alignas(8) std::array<uint8_t, 32 * 1024> tight_heap{};
+    // RAII 兜底恢复全局单例 KernelHeap：即便 ASSERT 中途提前 return，也不会把
+    // 指向栈数组 tight_heap 的堆指针泄漏给后续测试。
+    struct HeapGuard {
+        void* begin;
+        size_t size;
+        ~HeapGuard() {
+            KernelHeap::instance().init(begin, static_cast<uint8_t*>(begin) + size);
+        }
+    } restore_heap{mock_heap_.data(), mock_heap_.size()};
     KernelHeap::instance().init(tight_heap.data(), tight_heap.data() + tight_heap.size());
 
     {
         JsMiniProgramEngine<131072> engine;
         ASSERT_TRUE(engine.init());
-        // 用数组持续持有引用，阻止 GC 中途回收，迫使控件在内核堆中累积直至触发预检
+        // 用 IIFE 局部数组在循环期间持有引用：既阻止 GC 在压力下中途回收控件，
+        // 又在 OOM 异常展开函数帧后让引用链断开（不再挂到全局对象上永久占住 JsHeap）。
         const char* hog_script = R"(
-            var hold = [];
-            for (let i = 0; i < 2000; i++) {
-                hold.push(aurora.ui.Button(0, 0, 10, 10, 1, 1));
-            }
+            (function() {
+                var hold = [];
+                for (let i = 0; i < 2000; i++) {
+                    hold.push(aurora.ui.Button(0, 0, 10, 10, 1, 1));
+                }
+            })();
         )";
         EXPECT_FALSE(engine.load_app(hog_script));
         // 内核堆未被压穿（仍保留安全水位以上的空闲字节）
         EXPECT_GT(KernelHeap::instance().get_free_memory(), 1024u);
+
+        // 执行一次 GC 回收 OOM 展开后不可达的孤儿控件与 wrapper，释放私有池与内核堆
+        JS_RunGC(engine.get_runtime());
         EXPECT_TRUE(engine.load_app("var alive_after_oom = 1 + 1;"));
-        // engine 析构时 JS_FreeContext 释放全部 wrapper 引用并 delete 全部控件
+        // 回收后小控件分配也恢复正常（该 wrapper 仍由 JS 持有，随引擎析构释放）
+        EXPECT_TRUE(engine.load_app("var one_widget = aurora.ui.Button(0, 0, 8, 8, 1, 1);"));
+        // engine 析构时 JS_FreeContext 释放剩余引用并 delete 全部控件
     }
 
-    // 所有控件均已归还紧约束内核堆，随后恢复夹具标准内核堆
+    // 所有控件均已归还紧约束内核堆（HeapGuard 在测试返回时恢复标准 mock_heap_）
     EXPECT_GT(KernelHeap::instance().get_free_memory(), 30u * 1024u);
-    KernelHeap::instance().init(mock_heap_.data(), mock_heap_.data() + mock_heap_.size());
 }
 
 TEST_F(JsUIBindingTest, DynamicJsWatchFaceSlotTryCreateBypassesKernelHeap) {
