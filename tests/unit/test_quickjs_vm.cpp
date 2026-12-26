@@ -359,7 +359,10 @@ TEST_F(QuickJsVmTest, LeanIntrinsicProfileReducesRamAndKeepsCoreBuiltins) {
     lean_engine.set_intrinsic_profile(JsIntrinsicProfile::WEARABLE_LEAN);
     ASSERT_TRUE(lean_engine.init());
     const size_t lean_used = lean_engine.get_used_memory();
-    EXPECT_LT(lean_used + 12000u, full_used);
+    // 64 位宿主 JSValue=16B / 指针=8B，精简档可省 ~17KB；32 位宿主 (-m32) 采用
+    // NaN-boxing (JSValue=8B / 指针=4B)，内建对象体积减半，省下约 8~11KB。
+    const size_t min_expected_savings = (sizeof(void*) >= 8u) ? 12000u : 6000u;
+    EXPECT_LT(lean_used + min_expected_savings, full_used) << "full_used=" << full_used << ", lean_used=" << lean_used;
 
     const char* lean_script = R"(
         var m = new Map();
