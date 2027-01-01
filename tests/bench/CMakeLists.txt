@@ -39,6 +39,7 @@ add_executable(aurora_perf_bench
     "${AURORA_ROOT}/kernel/core/process_timer.cpp"
     # ipc.cpp 的用户缓冲区拷贝走 SyscallValidator::copy_between_tasks（定义于此）
     "${AURORA_ROOT}/kernel/core/syscall_validator.cpp"
+    "${AURORA_ROOT}/kernel/task/process.cpp"
     "${AURORA_ROOT}/kernel/task/wait_queue.cpp"
 )
 
@@ -60,6 +61,7 @@ target_include_directories(aurora_perf_bench PRIVATE
 
 target_compile_definitions(aurora_perf_bench PRIVATE
     AURORA_HOST_TEST=1
+    AURORA_NO_MMU=1
     CONFIG_NO_PTHREAD=1
 )
 

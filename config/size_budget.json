@@ -6,7 +6,7 @@
       "ram_bytes": 65536,
       "text": 73728,
       "data": 8192,
-      "bss": 43008
+      "bss": 44032
     },
     "nucleo_l031k6": {
       "flash_bytes": 65536,
@@ -18,21 +18,21 @@
     "miband8": {
       "flash_bytes": 589824,
       "ram_bytes": 393216,
-      "text": 102400,
+      "text": 106496,
       "data": 46080,
-      "bss": 84992
+      "bss": 86016
     },
     "qemu_mps2_an500": {
       "flash_bytes": 4194304,
       "ram_bytes": 4194304,
       "text": 65536,
       "data": 7168,
-      "bss": 40960
+      "bss": 41984
     },
     "qemu_mps2_an385": {
       "flash_bytes": 4194304,
       "ram_bytes": 4194304,
-      "text": 172032,
+      "text": 176128,
       "data": 8192,
       "bss": 59392
     },

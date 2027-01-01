@@ -236,6 +236,7 @@ inline uint32_t* init_thread_stack(void (*task_entry)(void), uint32_t* stack_spa
 inline void set_privilege(uint32_t /*privilege*/) {}
 
 inline void mpu_configure_region(uint8_t /*idx*/, const MpuRegion& /*region*/) noexcept {}
+inline void mpu_disable_region(uint8_t /*idx*/) noexcept {}
 inline void mpu_enable() noexcept {}
 inline void mpu_disable() noexcept {}
 

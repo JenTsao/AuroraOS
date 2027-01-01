@@ -82,6 +82,7 @@ set(AURORA_SOURCES_UNDER_TEST
     "${AURORA_ROOT}/apps/elf_loader.cpp"
     "${AURORA_ROOT}/3rdparty/ed25519/ed25519.c"
     "${AURORA_ROOT}/kernel/task/wait_queue.cpp"
+    "${AURORA_ROOT}/kernel/task/process.cpp"
     "${AURORA_ROOT}/kernel/core/semaphore.cpp"
     "${AURORA_ROOT}/kernel/core/mutex.cpp"
     "${AURORA_ROOT}/kernel/core/process_timer.cpp"
@@ -199,6 +200,7 @@ set(TEST_SOURCES
     unit/test_mmu_manager.cpp
     unit/test_mmu_subsystem.cpp
     unit/test_process_timer.cpp
+    unit/test_process_isolation.cpp
     unit/test_july_kernel_core.cpp
     unit/test_app_manifest_sandbox.cpp
     unit/test_microservices_client.cpp

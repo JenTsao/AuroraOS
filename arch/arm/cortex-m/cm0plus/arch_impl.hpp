@@ -339,6 +339,14 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
     __asm__ volatile("dmb\n\t" : : : "memory"); // M0+ 有 DMB 但无 ISB
 }
 
+inline void mpu_disable_region(uint8_t idx) noexcept {
+    volatile uint32_t* rnr = reinterpret_cast<volatile uint32_t*>(MPU_RNR);
+    volatile uint32_t* rasr = reinterpret_cast<volatile uint32_t*>(MPU_RASR);
+    *rnr = idx;
+    *rasr = 0u;
+    __asm__ volatile("dmb\n\t" : : : "memory");
+}
+
 inline void mpu_enable() noexcept {
     volatile uint32_t* ctrl = reinterpret_cast<volatile uint32_t*>(MPU_CTRL);
     // ARMv6-M 不存在 MemManage 独立异常（无 SHCSR.MEMFAULTENA 位），MPU 违规统一升级至 HardFault。

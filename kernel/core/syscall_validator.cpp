@@ -8,6 +8,8 @@
 #include "../mm/memory.hpp"
 #include "../mm/mmu.hpp"
 
+extern "C" bool kernel_validate_process_ptr(uint16_t pid, uintptr_t addr, size_t len, bool need_write);
+
 #if defined(AURORA_HOST_TEST)
 extern "C" {
     extern uintptr_t _flash_start;
@@ -92,6 +94,13 @@ bool SyscallValidator::validate_user_ptr(const void* ptr, size_t len,
 
     if (task != nullptr) {
         const bool is_user = (task->privilege == static_cast<uint32_t>(TaskPrivilege::User));
+
+        // (0) 进程级多区域保护域校验（强制读写权限与 SRD 子区哨兵约束，阻断跨进程越界）
+        if (task->security.process_id != 0u) {
+            if (kernel_validate_process_ptr(task->security.process_id, p, len, need_write)) {
+                return true;
+            }
+        }
         auto hits_disabled_srd = [](uintptr_t range_start, uintptr_t range_end, uintptr_t region_base,
                                     size_t region_size, uint8_t srd_mask) noexcept -> bool {
             if (srd_mask == 0u || region_size < 256u) {

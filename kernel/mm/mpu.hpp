@@ -202,6 +202,11 @@ public:
                                                       desc.subregion_disable});
     }
 
+    // 禁用单个硬件保护槽位（进程切换时清除上一个进程遗留的未使用区域，防权限泄漏）
+    void disable_region(uint8_t region_num) noexcept {
+        Arch::mpu_disable_region(region_num);
+    }
+
     // Compatibility wrapper for callers that have already validated parameters.
     void update_user_sandbox(uintptr_t stack_base, uint8_t size_power_of_2, uint8_t subregion_disable = 0) noexcept {
         Arch::mpu_configure_region(

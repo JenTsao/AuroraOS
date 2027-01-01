@@ -3,6 +3,7 @@
 #include "vfs.hpp"
 #include "memory.hpp"
 #include "task.hpp"
+#include "../kernel/task/process.hpp"
 #include "syscall.hpp"
 #include "../kernel/core/symbol_export.hpp"
 #include "../kernel/mm/page_allocator.hpp"
@@ -720,6 +721,30 @@ bool ElfLoader::load_and_exec(const char* filepath) {
     tcb->memory.pgdir_base = reinterpret_cast<uintptr_t>(segment_memory);
     tcb->memory.vasp = nullptr;
 #endif
+
+    // [进程级隔离] 为动态加载的用户态 ELF 创建独立进程控制块与保护域（严格遵守 W^X）
+    const char* proc_name = (has_manifest && embedded_manifest.name[0] != '\0') ? embedded_manifest.name : "elf_app";
+    const uint32_t mem_quota = has_manifest ? embedded_manifest.max_memory_bytes : 0u;
+    auto* proc = auroraos::kernel::ProcessManager::instance().create_process(
+        proc_name, TaskPrivilege::User, 0u, mem_quota, /*create_vas=*/false);
+    if (proc != nullptr) {
+        (void)auroraos::kernel::ProcessManager::instance().attach_task(proc->pid, tcb);
+        // 注册任务私有栈区（RW + XN，按页对齐可参与硬件 MPU/PMP 与 SRD 哨兵保护）
+        const uintptr_t stack_addr = reinterpret_cast<uintptr_t>(app_stack);
+        const uint8_t stack_pow2 =
+            ((stack_addr & ((static_cast<uintptr_t>(1u) << size_pow2) - 1u)) == 0u) ? size_pow2 : 0u;
+        (void)auroraos::kernel::ProcessManager::instance().add_region(
+            proc->pid, stack_addr, stack_size, stack_pow2, auroraos::kernel::ProcessRegionPerm::ReadWrite,
+            tcb->memory.subregion_disable);
+#ifndef ARCH_AARCH64
+        // 注册 ELF 映像代码段区域（ReadExecute，严禁 Write，遵守 W^X）
+        if (segment_memory != nullptr && total_memsz > 0u) {
+            (void)auroraos::kernel::ProcessManager::instance().add_region(
+                proc->pid, reinterpret_cast<uintptr_t>(segment_memory), total_memsz, /*size_pow2=*/0u,
+                auroraos::kernel::ProcessRegionPerm::ReadExecute, 0u);
+        }
+#endif
+    }
 
     VfsManager::instance().close(fd);
     return true;

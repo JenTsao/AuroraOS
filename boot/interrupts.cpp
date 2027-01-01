@@ -10,6 +10,7 @@
 #include "../kernel/core/cspace.hpp"
 #include "../kernel/core/ipc.hpp"
 #include "../kernel/core/audit.hpp"
+#include "../kernel/task/process.hpp"
 using auroraos::kernel::CSpace;
 #include "frame_scheduler_v2.hpp"
 #include "../metrics/metrics.hpp"
@@ -29,15 +30,26 @@ TaskControlBlock* volatile g_current_tcb_ptr = nullptr;
 TaskControlBlock* volatile g_next_tcb_ptr = nullptr;
 volatile uint32_t g_switch_start_cycle = 0;
 
-// 由 PendSV_Handler 调用的 MPU 动态沙盒切换
+// 由 PendSV_Handler 调用的 MPU 动态沙盒 / 进程域切换
 // RISC-V 不使用 ARM MPU 路径: PMP 入口由 trap.cpp 在任务切换时统一管理
 void mpu_switch_sandbox(TaskControlBlock* next) {
+#if !defined(ARCH_RISCV32)
+    if (next && next->security.process_id != 0u) {
+        auroraos::kernel::ProcessManager::instance().apply_task_isolation(next);
+        return;
+    }
 #if defined(CONFIG_BOARD_LM3S6965_QB)
     (void)next;
-#elif !defined(ARCH_RISCV32)
+#else
+    // 非进程绑定的任务：清理可能由前一个用户进程遗留的 slots 4..6，并按需刷新 slot 7
+    for (uint8_t slot = auroraos::kernel::ProcessDomain::FIRST_MPU_SLOT;
+         slot < auroraos::kernel::ProcessDomain::LAST_MPU_SLOT; ++slot) {
+        MPU::instance().disable_region(slot);
+    }
     if (next && next->memory.size_pow2 > 0) {
         MPU::instance().update_user_sandbox_verified(next->memory.mpu_sandbox);
     }
+#endif
 #else
     (void)next;
 #endif
@@ -139,7 +151,12 @@ void MemManage_Handler(void) {
     if (!current) {
         auroraos::kernel::panic("fault", "MemManage without active task", cfsr_val);
     }
-    Scheduler::instance().terminate_task(current->scheduler.id);
+    if (current->security.process_id != 0u) {
+        // 进程级故障隔离：终止违规进程内的全部线程并记录故障码，不影响其他进程
+        auroraos::kernel::ProcessManager::instance().terminate_process(current->security.process_id, -1, cfsr_val);
+    } else {
+        Scheduler::instance().terminate_task(current->scheduler.id);
+    }
     Scheduler::instance().schedule();
     // 若无可切换的其它就绪任务，必须停机而非返回原违规指令引发无限 MemManage 循环
     if (g_next_tcb_ptr == nullptr || g_next_tcb_ptr == current) {

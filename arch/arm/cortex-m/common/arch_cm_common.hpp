@@ -259,6 +259,18 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
                      : "memory");
 }
 
+inline void mpu_disable_region(uint8_t idx) noexcept {
+    auto* rnr = reinterpret_cast<volatile uint32_t*>(MPU_RNR);
+    auto* rasr = reinterpret_cast<volatile uint32_t*>(MPU_RASR);
+    *rnr = idx;
+    *rasr = 0u;
+    __asm__ volatile("dsb\n\t"
+                     "isb\n\t"
+                     :
+                     :
+                     : "memory");
+}
+
 inline void mpu_enable() noexcept {
     auto* ctrl = reinterpret_cast<volatile uint32_t*>(MPU_CTRL);
     auto* shcsr = reinterpret_cast<volatile uint32_t*>(0xE000ED24U);

@@ -1,6 +1,7 @@
 #include "../../../boot/interrupts.hpp"
 #include "../../../boot/uart.h"
 #include "../../../kernel/task/task.hpp"
+#include "../../../kernel/task/process.hpp"
 #include "../../../kernel/core/syscall_dispatcher.hpp"
 #include "../../../kernel/core/panic.hpp"
 #include "../../../kernel/interrupt/irq.hpp"
@@ -118,12 +119,17 @@ extern "C" InterruptFrame* sync_handler_c(InterruptFrame* frame) {
     print_hex64(frame ? frame->elr : 0ULL);
     uart_puts("\r\n");
 
-    // 若异常源自 EL0 用户态，隔离终止违规任务并切走，避免拖垮内核
+    // 若异常源自 EL0 用户态，按进程级隔离终止违规进程（或单任务）并切走，避免拖垮内核
     const bool from_el0 = (frame != nullptr) && ((frame->spsr & 0xFULL) == 0x0ULL);
     if (from_el0 && g_current_tcb_ptr) {
         TaskControlBlock* offending = g_current_tcb_ptr;
         offending->stack_ptr = reinterpret_cast<uint32_t*>(frame);
-        Scheduler::instance().terminate_task(offending->scheduler.id);
+        if (offending->security.process_id != 0u) {
+            auroraos::kernel::ProcessManager::instance().terminate_process(
+                offending->security.process_id, -1, static_cast<uint32_t>(esr));
+        } else {
+            Scheduler::instance().terminate_task(offending->scheduler.id);
+        }
         Scheduler::instance().schedule();
         if (g_next_tcb_ptr && g_next_tcb_ptr != offending) {
             InterruptFrame* next_frame = complete_context_switch(frame);

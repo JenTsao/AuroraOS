@@ -13,7 +13,8 @@ enum class ObjectType : uint8_t {
     Endpoint = 2,
     MemoryRegion = 3,
     Device = 4,
-    Timer = 5
+    Timer = 5,
+    Process = 6
 };
 
 class KernelObject {

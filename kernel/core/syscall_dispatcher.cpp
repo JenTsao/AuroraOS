@@ -2,6 +2,7 @@
 #include "syscall_validator.hpp"
 #include "syscall_ipc.hpp"
 #include "../task/task.hpp"
+#include "../task/process.hpp"
 #include "../task/task_notify.hpp"
 #include "cspace.hpp"
 #include "audit.hpp"
@@ -36,6 +37,12 @@ void SyscallDispatcher::dispatch(InterruptFrame* frame, uint8_t svc_number) {
         break;
     case SYS_EXIT:
         handle_exit(frame);
+        break;
+    case SYS_GETPID:
+        handle_getpid(frame);
+        break;
+    case SYS_PROC_EXIT:
+        handle_proc_exit(frame);
         break;
     case SYS_CAP_DERIVE:
         handle_cap_derive(frame);
@@ -153,6 +160,27 @@ void SyscallDispatcher::handle_exit(InterruptFrame* /*frame*/) {
         Scheduler::instance().terminate_task(cur->scheduler.id);
         Scheduler::instance().schedule();
     }
+}
+
+void SyscallDispatcher::handle_getpid(InterruptFrame* frame) {
+    AUDIT_HOOK_SVC(SYS_GETPID, 0);
+    TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+    frame->arg0 = cur ? static_cast<uint32_t>(cur->security.process_id) : 0u;
+}
+
+void SyscallDispatcher::handle_proc_exit(InterruptFrame* frame) {
+    AUDIT_HOOK_SVC(SYS_PROC_EXIT, 0);
+    TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+    if (!cur) {
+        return;
+    }
+    const int32_t exit_code = static_cast<int32_t>(frame->arg0);
+    if (cur->security.process_id != 0u) {
+        ProcessManager::instance().terminate_process(cur->security.process_id, exit_code, 0u);
+    } else {
+        Scheduler::instance().terminate_task(cur->scheduler.id);
+    }
+    Scheduler::instance().schedule();
 }
 
 void SyscallDispatcher::handle_yield(InterruptFrame* /*frame*/) {
@@ -347,8 +375,10 @@ void SyscallDispatcher::handle_kill(InterruptFrame* frame) {
         return;
     }
 
-    // 权能检查：非向自身发信号且非内核特权时，必须持有对目标任务具有 Write 权限的 Thread 能力
+    // 权能与进程边界检查：非向自身发信号且非内核特权时，必须持有对目标任务具有 Write 权限的 Thread 能力；
+    // 跨进程（process_id 不一致）绝不允许无权能绕过。
     if (target_id != cur->scheduler.id && cur->privilege != static_cast<uint32_t>(TaskPrivilege::Kernel)) {
+        const bool cross_process = (cur->security.process_id != target->security.process_id);
         bool has_cap = false;
         for (int i = 0; i < MAX_CSPACE_SLOTS; i++) {
             const Capability* cap = CSpace::cap_lookup(cur, i);
@@ -358,6 +388,9 @@ void SyscallDispatcher::handle_kill(InterruptFrame* frame) {
             }
         }
         if (!has_cap) {
+            if (cross_process) {
+                AUDIT_HOOK_SVC(SYS_KILL, 1);
+            }
             frame->arg0 = static_cast<uint32_t>(-1);
             return;
         }

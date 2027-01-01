@@ -89,7 +89,20 @@ struct MpuRegion {
     uint8_t subregion_disable_mask{0};
 };
 
-inline void mpu_configure_region(uint8_t /*idx*/, const MpuRegion& /*region*/) noexcept {}
+extern void (*g_arch_test_mpu_config_hook)(uint8_t idx, const MpuRegion& region);
+extern void (*g_arch_test_mpu_disable_hook)(uint8_t idx);
+
+inline void mpu_configure_region(uint8_t idx, const MpuRegion& region) noexcept {
+    if (g_arch_test_mpu_config_hook) {
+        g_arch_test_mpu_config_hook(idx, region);
+    }
+}
+
+inline void mpu_disable_region(uint8_t idx) noexcept {
+    if (g_arch_test_mpu_disable_hook) {
+        g_arch_test_mpu_disable_hook(idx);
+    }
+}
 
 inline void mpu_enable() noexcept {}
 
@@ -155,6 +168,15 @@ inline int32_t find_lowest_bit(uint32_t bitmask) noexcept {
     return static_cast<int32_t>(ctz(bitmask));
 #endif
 }
+
+inline bool in_interrupt() noexcept {
+    return false;
+}
+
+inline void dcache_clean(const void* /*addr*/, size_t /*len*/) noexcept {}
+inline void dcache_invalidate(void* /*addr*/, size_t /*len*/) noexcept {}
+inline void dcache_clean_invalidate(void* /*addr*/, size_t /*len*/) noexcept {}
+inline void icache_invalidate() noexcept {}
 
 } // namespace Arch
 

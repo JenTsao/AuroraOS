@@ -6,8 +6,10 @@
 constexpr uint8_t SYS_PRINT = 0x01;
 constexpr uint8_t SYS_YIELD = 0x02;
 constexpr uint8_t SYS_SLEEP = 0x03;
-constexpr uint8_t SYS_GET_TIME = 0x04; // Reserved for time/tick getter
-constexpr uint8_t SYS_EXIT = 0x05;     // Reserved for task exit/lifecycle
+constexpr uint8_t SYS_GET_TIME = 0x04;  // Reserved for time/tick getter
+constexpr uint8_t SYS_EXIT = 0x05;      // Reserved for task exit/lifecycle
+constexpr uint8_t SYS_GETPID = 0x06;    // Return current task's owning process ID (0 = kernel)
+constexpr uint8_t SYS_PROC_EXIT = 0x07; // Terminate entire owning process with exit code
 
 // Capability management (Reserved 0x08 - 0x0F)
 constexpr uint8_t SYS_CAP_MINT = 0x08;
@@ -138,6 +140,58 @@ inline void sys_exit() {
                      : "x8", "memory");
 #else
     __asm__ volatile("svc %0" : : "i"(SYS_EXIT) : "memory");
+#endif
+}
+
+inline uint32_t sys_getpid() {
+#if defined(__x86_64__) || defined(__i386__) || defined(_WIN32)
+    return 0u;
+#elif defined(ARCH_RISCV32)
+    register uint32_t a0 __asm__("a0") = 0u;
+    __asm__ volatile("li a7, %1\n\t"
+                     "ecall\n\t"
+                     : "=r"(a0)
+                     : "i"(SYS_GETPID)
+                     : "a7", "memory");
+    return a0;
+#elif defined(ARCH_AARCH64) || defined(__aarch64__)
+    register uint64_t x0 __asm__("x0") = 0u;
+    __asm__ volatile("mov x8, %1\n\t"
+                     "svc #0\n\t"
+                     : "=r"(x0)
+                     : "i"(SYS_GETPID)
+                     : "x8", "memory");
+    return static_cast<uint32_t>(x0);
+#else
+    register uint32_t r0 __asm__("r0") = 0u;
+    __asm__ volatile("svc %1" : "=r"(r0) : "i"(SYS_GETPID) : "memory");
+    return r0;
+#endif
+}
+
+inline void sys_proc_exit(int32_t exit_code) {
+#if defined(__x86_64__) || defined(__i386__) || defined(_WIN32)
+    (void)exit_code;
+#elif defined(ARCH_RISCV32)
+    __asm__ volatile("mv a0, %0\n\t"
+                     "li a7, %1\n\t"
+                     "ecall\n\t"
+                     :
+                     : "r"(static_cast<uint32_t>(exit_code)), "i"(SYS_PROC_EXIT)
+                     : "a0", "a7", "memory");
+#elif defined(ARCH_AARCH64) || defined(__aarch64__)
+    __asm__ volatile("mov x0, %0\n\t"
+                     "mov x8, %1\n\t"
+                     "svc #0\n\t"
+                     :
+                     : "r"(static_cast<uint64_t>(static_cast<uint32_t>(exit_code))), "i"(SYS_PROC_EXIT)
+                     : "x0", "x8", "memory");
+#else
+    __asm__ volatile("mov r0, %0\n\t"
+                     "svc %1\n\t"
+                     :
+                     : "r"(static_cast<uint32_t>(exit_code)), "i"(SYS_PROC_EXIT)
+                     : "r0", "memory");
 #endif
 }
 

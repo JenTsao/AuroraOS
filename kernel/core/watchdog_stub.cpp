@@ -44,3 +44,10 @@ __attribute__((weak)) void kernel_release_task_wakelocks(uint32_t) {}
 
 // Tickless 全局时钟补偿默认弱实现；boot/interrupts.cpp 提供强实现。
 __attribute__((weak)) void kernel_compensate_global_ticks(uint32_t) {}
+
+// 进程退出解绑、调度器复位与指针校验钩子默认弱实现；kernel/task/process.cpp 提供强实现。
+__attribute__((weak)) void kernel_process_on_task_exit(uint16_t, uint32_t) {}
+__attribute__((weak)) void kernel_process_on_scheduler_init(void) {}
+__attribute__((weak)) bool kernel_validate_process_ptr(uint16_t, uintptr_t, size_t, bool) {
+    return false;
+}

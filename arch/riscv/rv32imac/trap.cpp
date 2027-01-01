@@ -1,5 +1,6 @@
 #include "../../../boot/interrupts.hpp"
 #include "../../../kernel/task/task.hpp"
+#include "../../../kernel/task/process.hpp"
 #include "../../../kernel/core/arch_api.hpp"
 #include "../../../kernel/core/panic.hpp"
 #include "../../../kernel/mm/mpu.hpp"
@@ -19,9 +20,17 @@ static void rv32_apply_next_task_protection(TaskControlBlock* next) {
         const uint32_t mpp = (next->privilege == static_cast<uint32_t>(TaskPrivilege::User)) ? 0x0000u : 0x1800u;
         next_frame[32] = (next_frame[32] & ~0x1800u) | mpp;
     }
-    // 切换当前任务的 PMP 用户栈沙盒区域
-    if (next->memory.size_pow2 > 0) {
-        MPU::instance().update_user_sandbox_verified(next->memory.mpu_sandbox);
+    // 切换当前任务的 PMP 进程保护域或单区用户栈沙盒
+    if (next->security.process_id != 0u) {
+        auroraos::kernel::ProcessManager::instance().apply_task_isolation(next);
+    } else {
+        for (uint8_t slot = auroraos::kernel::ProcessDomain::FIRST_MPU_SLOT;
+             slot < auroraos::kernel::ProcessDomain::LAST_MPU_SLOT; ++slot) {
+            MPU::instance().disable_region(slot);
+        }
+        if (next->memory.size_pow2 > 0) {
+            MPU::instance().update_user_sandbox_verified(next->memory.mpu_sandbox);
+        }
     }
 }
 
@@ -119,11 +128,16 @@ uint32_t* trap_handler_c(uint32_t* sp) {
             print_hex(sp[32]);
             uart_puts("\r\n");
 
-            // 若异常源自 U-mode 用户态，隔离终止违规任务并切换至下一就绪任务
+            // 若异常源自 U-mode 用户态，按进程级隔离终止违规进程（或单任务）并切换至下一就绪任务
             const bool from_umode = ((sp[32] & 0x1800u) == 0u);
             if (from_umode && g_current_tcb_ptr) {
                 TaskControlBlock* offending = g_current_tcb_ptr;
-                Scheduler::instance().terminate_task(offending->scheduler.id);
+                if (offending->security.process_id != 0u) {
+                    auroraos::kernel::ProcessManager::instance().terminate_process(
+                        offending->security.process_id, -1, mcause);
+                } else {
+                    Scheduler::instance().terminate_task(offending->scheduler.id);
+                }
                 Scheduler::instance().schedule();
                 if (g_next_tcb_ptr && g_next_tcb_ptr != offending) {
                     *reinterpret_cast<volatile uint32_t*>(Arch::CLINT_MSIP) = 0;

@@ -36,6 +36,11 @@ extern "C" void kernel_release_task_wakelocks(uint32_t task_id);
 // Weak default: advances global tick_count / frame scheduler after Tickless sleep.
 extern "C" void kernel_compensate_global_ticks(uint32_t skipped_ticks);
 
+// Weak default: no-op if process isolation module is not linked.
+// Overridden by kernel/task/process.cpp to detach exiting tasks and sync scheduler init.
+extern "C" void kernel_process_on_task_exit(uint16_t pid, uint32_t task_id);
+extern "C" void kernel_process_on_scheduler_init(void);
+
 // ============================================================
 // 1. 定义标准 RTOS 优先级阶梯 (0 ~ 31，数值越大，优先级越高)
 //    遵循 C++ Core Guidelines Enum.3: 使用 enum class 强类型枚举
@@ -217,7 +222,7 @@ struct IpcContext {
 struct SecurityContext {
     auroraos::kernel::Capability cspace[auroraos::kernel::MAX_CSPACE_SLOTS];
     uint16_t occupied_mask;       // 16 槽位占用位图 (bit i = 1 表示 slot i 已分配/非 Null)
-    uint16_t reserved;            // 对齐填充
+    uint16_t process_id;          // 所属进程 ID (0 = 内核/未绑定进程；复用原有 2 字节填充，TCB 零增量)
     uint32_t pending_signals;     // 待处理信号位图
     uint32_t signal_mask;         // 被屏蔽的信号位图
     SignalAction sig_actions[16]; // 信号配置表
@@ -354,6 +359,7 @@ public:
         // 目标侧 start() 会在跳转第一个任务前显式给这两个指针赋值，故此处清零安全。
         g_current_tcb_ptr = nullptr;
         g_next_tcb_ptr = nullptr;
+        kernel_process_on_scheduler_init();
     }
 
     void push_ready(uint32_t task_index) {
@@ -591,6 +597,7 @@ public:
         tcb.ipc.msg_type = 0; // raw/untyped
         tcb.ipc.label_filter = 0;
         tcb.security.occupied_mask = 0;
+        tcb.security.process_id = 0;
         for (int i = 0; i < auroraos::kernel::MAX_CSPACE_SLOTS; i++) {
             tcb.security.cspace[i].type = auroraos::kernel::CapType::Null;
             tcb.security.cspace[i].rights = {0, 0, 0, 0};
@@ -1104,6 +1111,17 @@ public:
         tcb->security.occupied_mask = 0;
         tcb->security.pending_signals = 0;
         tcb->scheduler.sleep_ticks = 0;
+
+        // 5b. 进程解绑：先保存并清零 process_id 再通知 ProcessManager，避免递归重入。
+        //     进程级共享的 VirtualAddressSpace 归 ProcessManager 统一延迟回收，
+        //     避免同一进程内多线程退出时对共享 vasp 双重释放。
+        const uint16_t owning_pid = tcb->security.process_id;
+        tcb->security.process_id = 0;
+        if (owning_pid != 0u) {
+            tcb->memory.vasp = nullptr;
+            tcb->memory.pgdir_base = 0;
+            kernel_process_on_task_exit(owning_pid, tcb->scheduler.id);
+        }
 
         // 6. 延迟回收虚拟地址空间对象：release_task_resources 可能运行在 IrqGuard
         //    或 SysTick/MemManage ISR 内，严禁在此直接调用堆 delete（AGENTS.md §12/§16）。

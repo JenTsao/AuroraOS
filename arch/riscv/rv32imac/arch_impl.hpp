@@ -352,6 +352,14 @@ inline void mpu_configure_region(uint8_t idx, const MpuRegion& r) noexcept {
     __asm__ volatile("fence.i" : : : "memory");
 }
 
+inline void mpu_disable_region(uint8_t idx) noexcept {
+    if (idx >= 16u) {
+        return;
+    }
+    _pmp_set_cfg(idx, 0u);
+    __asm__ volatile("fence.i" : : : "memory");
+}
+
 // RISC-V PMP 无需全局 enable/disable 操作：
 // 每个入口配置完成同时就即刻生效。
 // 提供函数体是为了将来屟结邀 mpu_enable()、不能是首次引入对现有代码的破坏性变更。

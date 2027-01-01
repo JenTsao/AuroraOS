@@ -66,6 +66,7 @@ struct MpuRegion {
 };
 
 void mpu_configure_region(uint8_t idx, const MpuRegion& region) noexcept;
+void mpu_disable_region(uint8_t idx) noexcept;
 void mpu_enable() noexcept;
 void mpu_disable() noexcept;
 

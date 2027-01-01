@@ -25,6 +25,8 @@ private:
     static void handle_yield(InterruptFrame* frame);
     static void handle_sleep(InterruptFrame* frame);
     static void handle_exit(InterruptFrame* frame);
+    static void handle_getpid(InterruptFrame* frame);
+    static void handle_proc_exit(InterruptFrame* frame);
     static void handle_cap_derive(InterruptFrame* frame);
     static void handle_cap_mint(InterruptFrame* frame);
     static void handle_cap_revoke(InterruptFrame* frame);

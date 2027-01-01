@@ -46,6 +46,9 @@ volatile uint32_t g_switch_start_cycle = 0;
 } // extern "C"
 
 namespace Arch {
+void (*g_arch_test_mpu_config_hook)(uint8_t idx, const MpuRegion& region) = nullptr;
+void (*g_arch_test_mpu_disable_hook)(uint8_t idx) = nullptr;
+
 void host_trigger_context_switch() {
     g_current_tcb_ptr = g_next_tcb_ptr;
 }
@@ -64,8 +67,19 @@ bool frame_scheduler_is_task_allowed(uint8_t /*priority*/) {
 extern "C" {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((weak)) void kernel_cleanup_task_timers(uint32_t /*task_id*/) {}
+__attribute__((weak)) void kernel_process_on_task_exit(uint16_t /*pid*/, uint32_t /*task_id*/) {}
+__attribute__((weak)) void kernel_process_on_scheduler_init(void) {}
+__attribute__((weak)) bool kernel_validate_process_ptr(uint16_t /*pid*/, uintptr_t /*addr*/, size_t /*len*/,
+                                                       bool /*need_write*/) {
+    return false;
+}
 #else
 void kernel_cleanup_task_timers(uint32_t /*task_id*/) {}
+void kernel_process_on_task_exit(uint16_t /*pid*/, uint32_t /*task_id*/) {}
+void kernel_process_on_scheduler_init(void) {}
+bool kernel_validate_process_ptr(uint16_t /*pid*/, uintptr_t /*addr*/, size_t /*len*/, bool /*need_write*/) {
+    return false;
+}
 #endif
 }
 

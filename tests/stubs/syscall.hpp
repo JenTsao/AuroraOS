@@ -15,8 +15,10 @@
 inline constexpr uint8_t SYS_PRINT = 0x01;
 inline constexpr uint8_t SYS_YIELD = 0x02;
 inline constexpr uint8_t SYS_SLEEP = 0x03;
-inline constexpr uint8_t SYS_GET_TIME = 0x04; // Reserved for time/tick getter
-inline constexpr uint8_t SYS_EXIT = 0x05;     // Reserved for task exit/lifecycle
+inline constexpr uint8_t SYS_GET_TIME = 0x04;  // Reserved for time/tick getter
+inline constexpr uint8_t SYS_EXIT = 0x05;      // Reserved for task exit/lifecycle
+inline constexpr uint8_t SYS_GETPID = 0x06;    // Return current task's owning process ID (0 = kernel)
+inline constexpr uint8_t SYS_PROC_EXIT = 0x07; // Terminate entire owning process with exit code
 inline constexpr uint8_t SYS_CAP_MINT = 0x08;
 inline constexpr uint8_t SYS_CAP_DERIVE = 0x09;
 inline constexpr uint8_t SYS_CAP_REVOKE = 0x0A;
@@ -91,6 +93,14 @@ inline void sys_sleep(uint32_t ticks) noexcept {
 }
 
 inline void sys_exit() noexcept {}
+
+inline uint32_t sys_getpid() noexcept {
+    return 0u;
+}
+
+inline void sys_proc_exit(int32_t exit_code) noexcept {
+    (void)exit_code;
+}
 
 inline void sys_cap_copy(uint32_t src_slot, uint32_t dst_slot, uint32_t new_rights) noexcept {}
 
