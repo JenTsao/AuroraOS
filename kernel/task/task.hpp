@@ -239,7 +239,7 @@ struct SecurityContext {
     uint32_t signal_mask;         // 被屏蔽的信号位图
     SignalAction sig_actions[16]; // 信号配置表
     // 用户态信号跳板状态（位于 TaskContext 之后，不影响 PendSV 汇编偏移）
-    uintptr_t active_sig_frame_sp;      // 内核侧权威记录的用户栈信号帧地址（0 = 未在用户态信号上下文）
+    uintptr_t active_sig_frame_sp;      // 当前用户栈信号帧地址（0 = 无）
     uint32_t pending_user_old_mask;     // 待跳板投递前保存的旧 signal_mask
     SignalHandler pending_user_handler; // 待在非特权态执行的信号处理函数
     uint8_t pending_user_sig;           // 待跳板投递的信号号（0 = 无）
@@ -1316,6 +1316,14 @@ private:
         for (int i = 0; i < MAX_TASKS; i++) {
             tasks[i].scheduler.state = TaskState::Unallocated;
         }
+    }
+
+    ~Scheduler() {
+        // 纵深防御：在 tasks[] 成员析构之前先归零 task_count，防止进程退出阶段
+        // 若有更早构造的全局 Endpoint 执行 cancel_all() 时触碰已析构的 TaskControlBlock。
+        task_count = 0;
+        g_current_tcb_ptr = nullptr;
+        g_next_tcb_ptr = nullptr;
     }
 
     TaskControlBlock tasks[MAX_TASKS]{};

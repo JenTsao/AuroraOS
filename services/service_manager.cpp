@@ -9,15 +9,27 @@
 #include "../kernel/task/process.hpp"
 #include "../kernel/core/ipc.hpp"
 #include "../kernel/core/cspace.hpp"
+#include "../kernel/core/placement_new.hpp"
 #include <string.h>
 
 extern "C" void sensor_service_entry();
 
 namespace {
 
-// 独立隔离服务的静态零堆内核 Endpoint、对齐私有栈与私有数据区（满足 4KB MPU 对齐）
-auroraos::kernel::Endpoint g_isolated_sensor_ep;
-auroraos::kernel::Endpoint g_isolated_display_ep;
+// 独立隔离服务的静态不朽内核 Endpoint（placement-new 零堆存储）：
+// 避免文件级全局 Endpoint 在进程退出阶段晚于函数内静态 Scheduler::instance() 析构，
+// 导致 ~Endpoint()->cancel_all() 触发已析构 TaskControlBlock 的 UBSan 越界/vptr 违规。
+auroraos::kernel::Endpoint& isolated_sensor_endpoint() noexcept {
+    alignas(auroraos::kernel::Endpoint) static uint8_t storage[sizeof(auroraos::kernel::Endpoint)];
+    static auroraos::kernel::Endpoint* ep = new (storage) auroraos::kernel::Endpoint();
+    return *ep;
+}
+
+auroraos::kernel::Endpoint& isolated_display_endpoint() noexcept {
+    alignas(auroraos::kernel::Endpoint) static uint8_t storage[sizeof(auroraos::kernel::Endpoint)];
+    static auroraos::kernel::Endpoint* ep = new (storage) auroraos::kernel::Endpoint();
+    return *ep;
+}
 
 alignas(4096) uint32_t g_isolated_sensor_stack[1024];
 alignas(4096) uint8_t g_isolated_sensor_data[4096];
@@ -106,14 +118,14 @@ bool ServiceManager::spawn_isolated_service_process(ServiceDescriptor& desc) {
         stack_bytes = sizeof(g_isolated_sensor_stack);
         data_base = reinterpret_cast<uintptr_t>(g_isolated_sensor_data);
         data_bytes = sizeof(g_isolated_sensor_data);
-        ep = &g_isolated_sensor_ep;
+        ep = &isolated_sensor_endpoint();
     } else if (desc.id == ServiceId::UI) {
         entry = &isolated_display_service_entry;
         stack_ptr = g_isolated_display_stack;
         stack_bytes = sizeof(g_isolated_display_stack);
         data_base = reinterpret_cast<uintptr_t>(g_isolated_display_data);
         data_bytes = sizeof(g_isolated_display_data);
-        ep = &g_isolated_display_ep;
+        ep = &isolated_display_endpoint();
     } else {
         return false;
     }
@@ -133,16 +145,16 @@ bool ServiceManager::spawn_isolated_service_process(ServiceDescriptor& desc) {
 
     TaskControlBlock* svc_task = nullptr;
     auto* proc = auroraos::kernel::ProcessManager::instance().spawn_user_process(
-        desc.name, entry, stack_ptr, stack_bytes, /*stack_size_pow2=*/12u, TaskPriority::Service, data_base,
-        data_bytes, /*data_size_pow2=*/12u, /*mem_quota_bytes=*/16384u, &svc_task);
+        desc.name, entry, stack_ptr, stack_bytes, /*stack_size_pow2=*/12u, TaskPriority::Service, data_base, data_bytes,
+        /*data_size_pow2=*/12u, /*mem_quota_bytes=*/16384u, &svc_task);
     if (!proc || !svc_task) {
         desc.state = ServiceState::Error;
         return false;
     }
 
     // 为服务进程自身 CSpace 槽位 0 授予其 Endpoint 的读写权能，用于接收客户端 IPC 请求
-    const auroraos::kernel::Capability owner_cap(
-        auroraos::kernel::CapType::Endpoint, {true, true, false, 0}, static_cast<uint32_t>(proc->pid), ep);
+    const auroraos::kernel::Capability owner_cap(auroraos::kernel::CapType::Endpoint, {true, true, false, 0},
+                                                 static_cast<uint32_t>(proc->pid), ep);
     if (!auroraos::kernel::CSpace::cap_insert(svc_task, 0u, owner_cap)) {
         auroraos::kernel::ProcessManager::instance().terminate_process(proc->pid, -1, 0u);
         auroraos::kernel::ProcessManager::instance().reclaim_process(proc->pid);
@@ -153,8 +165,8 @@ bool ServiceManager::spawn_isolated_service_process(ServiceDescriptor& desc) {
     desc.pid = proc->pid;
     desc.endpoint = ep;
     desc.state = ServiceState::Running;
-    return ServiceCapBroker::instance().register_endpoint(
-        desc.id, ep, proc->pid, svc_task->scheduler.id, desc.endpoint_cap, desc.name);
+    return ServiceCapBroker::instance().register_endpoint(desc.id, ep, proc->pid, svc_task->scheduler.id,
+                                                          desc.endpoint_cap, desc.name);
 }
 
 bool ServiceManager::init_isolated_services() {

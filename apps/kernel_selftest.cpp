@@ -328,16 +328,17 @@ bool case_process_isolation_domain() {
         return false;
     }
 
-    const bool wx_rejected = !pm.add_region(pa->pid, reinterpret_cast<uintptr_t>(proc_a_data), sizeof(proc_a_data), 0u,
-                                            ProcessRegionPerm::Read | ProcessRegionPerm::Write |
-                                                ProcessRegionPerm::Execute);
+    const bool wx_rejected =
+        !pm.add_region(pa->pid, reinterpret_cast<uintptr_t>(proc_a_data), sizeof(proc_a_data), 0u,
+                       ProcessRegionPerm::Read | ProcessRegionPerm::Write | ProcessRegionPerm::Execute);
     const bool self_ok = SyscallValidator::validate_user_ptr(proc_a_data, sizeof(proc_a_data), ta, true);
     const bool cross_denied = !SyscallValidator::validate_user_ptr(proc_b_data, sizeof(proc_b_data), ta, false);
 
     const uint16_t pid_a = pa->pid;
     const uint16_t pid_b = pb->pid;
     pm.terminate_process(pid_a, -1, 0x82u);
-    const bool fault_contained = (pa->state == ProcessState::Faulted) && (ta->scheduler.state == TaskState::Terminated) &&
+    const bool fault_contained = (pa->state == ProcessState::Faulted) &&
+                                 (ta->scheduler.state == TaskState::Terminated) &&
                                  (pb->state == ProcessState::Running) && (tb->scheduler.state == TaskState::Ready);
 
     pm.terminate_process(pid_b, 0, 0u);

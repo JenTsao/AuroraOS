@@ -185,15 +185,9 @@ ProcessControlBlock* ProcessManager::create_process(const char* name, TaskPrivil
     return allocated;
 }
 
-ProcessControlBlock* ProcessManager::spawn_user_process(const char* name,
-                                                        void (*entry)(void),
-                                                        uint32_t* stack_space,
-                                                        uint32_t stack_size,
-                                                        uint8_t stack_size_pow2,
-                                                        TaskPriority prio,
-                                                        uintptr_t data_base,
-                                                        uint32_t data_size,
-                                                        uint8_t data_size_pow2,
+ProcessControlBlock* ProcessManager::spawn_user_process(const char* name, void (*entry)(void), uint32_t* stack_space,
+                                                        uint32_t stack_size, uint8_t stack_size_pow2, TaskPriority prio,
+                                                        uintptr_t data_base, uint32_t data_size, uint8_t data_size_pow2,
                                                         uint32_t mem_quota_bytes,
                                                         TaskControlBlock** out_task) noexcept {
     if (!entry || !stack_space || stack_size == 0u) {
@@ -206,8 +200,8 @@ ProcessControlBlock* ProcessManager::spawn_user_process(const char* name,
     }
 
     // 1. 创建非特权主线程（若栈对齐则自动计算 SRD 栈哨兵掩码）
-    TaskControlBlock* task = Scheduler::instance().create_task(
-        entry, stack_space, stack_size, prio, stack_size_pow2, TaskPrivilege::User);
+    TaskControlBlock* task =
+        Scheduler::instance().create_task(entry, stack_space, stack_size, prio, stack_size_pow2, TaskPrivilege::User);
     if (!task) {
         terminate_process(proc->pid, -1, 0u);
         reclaim_process(proc->pid);

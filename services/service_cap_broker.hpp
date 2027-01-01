@@ -42,8 +42,8 @@ public:
         }
     }
 
-    bool register_endpoint(ServiceId id, auroraos::kernel::Endpoint* ep, uint16_t service_pid,
-                           uint32_t owner_task_id, int default_cap_slot, const char* name) noexcept {
+    bool register_endpoint(ServiceId id, auroraos::kernel::Endpoint* ep, uint16_t service_pid, uint32_t owner_task_id,
+                           int default_cap_slot, const char* name) noexcept {
         const size_t idx = static_cast<size_t>(id);
         if (id == ServiceId::Unknown || idx >= MAX_ENTRIES || ep == nullptr || default_cap_slot < 0) {
             return false;
