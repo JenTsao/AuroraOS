@@ -41,6 +41,10 @@ public:
                                                 size_t task_stack_size,
                                                 bool need_write = false) noexcept;
 
+    // 校验用户态可执行代码指针（如 signal handler）：强制 W^X、拒绝内核堆/其他进程/可写数据区
+    [[nodiscard]] static bool validate_user_code_ptr(const void* fn_ptr,
+                                                     const TaskControlBlock* task) noexcept;
+
     // 安全用户态拷贝：校验权限与边界后再拷贝，消除 TOCTOU 并支持 MMU 跨页翻译
     [[nodiscard]] static bool copy_from_user(void* kernel_dst, const void* user_src, size_t len,
                                              const TaskControlBlock* task) noexcept;

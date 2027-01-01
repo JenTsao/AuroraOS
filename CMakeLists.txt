@@ -102,6 +102,7 @@ set(SOURCES
     kernel/core/syscalls.c
     kernel/core/syscall_dispatcher.cpp
     kernel/core/syscall_validator.cpp
+    kernel/core/signal_trampoline.cpp
     kernel/core/watchdog_stub.cpp
     kernel/task/wait_queue.cpp
     kernel/task/process.cpp

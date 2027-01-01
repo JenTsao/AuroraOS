@@ -4,6 +4,7 @@
 #include "memory.hpp"
 #include "task.hpp"
 #include "../kernel/task/process.hpp"
+#include "../services/service_cap_broker.hpp"
 #include "syscall.hpp"
 #include "../kernel/core/symbol_export.hpp"
 #include "../kernel/mm/page_allocator.hpp"
@@ -336,12 +337,60 @@ uintptr_t lookup_kernel_symbol(const char* sym_name) {
 // 重定位项符号地址解析结果。
 enum class SymbolResolve { Ok, Skip, Unresolved };
 
+// 判断是否为允许无 Hardware 权限 Manifest 应用解析的安全系统调用符号（sys_* 前缀）
+bool is_safe_user_symbol(const char* sym_name) {
+    return sym_name && sym_name[0] == 's' && sym_name[1] == 'y' && sym_name[2] == 's' && sym_name[3] == '_';
+}
+
+// 按 .aurora_manifest 的 required_caps 最小权限向新进程 CSpace 授予服务 Endpoint 能力
+void grant_manifest_capabilities(TaskControlBlock* tcb, const auroraos::runtime::AppManifest& manifest, uint16_t pid) {
+    if (!tcb) {
+        return;
+    }
+    using auroraos::runtime::AppCapability;
+    using auroraos::services::ServiceCapBroker;
+    using auroraos::services::ServiceId;
+
+    const auto& broker = ServiceCapBroker::instance();
+    const uint32_t badge = static_cast<uint32_t>(pid);
+
+    if (manifest.has_capability(AppCapability::FileSystem)) {
+        (void)broker.grant_service_capability(
+            ServiceId::Vfs, tcb, auroraos::kernel::CAP_RIGHT_READ | auroraos::kernel::CAP_RIGHT_WRITE, badge);
+    }
+    if (manifest.has_capability(AppCapability::Network)) {
+        (void)broker.grant_service_capability(
+            ServiceId::Net, tcb, auroraos::kernel::CAP_RIGHT_READ | auroraos::kernel::CAP_RIGHT_WRITE, badge);
+    }
+    if (manifest.has_capability(AppCapability::UI)) {
+        (void)broker.grant_service_capability(
+            ServiceId::UI, tcb, auroraos::kernel::CAP_RIGHT_READ | auroraos::kernel::CAP_RIGHT_WRITE, badge);
+    }
+    if (manifest.has_capability(AppCapability::Sensor)) {
+        // 最小权限原则：Sensor 默认仅授予只读能力
+        (void)broker.grant_service_capability(ServiceId::Sensor, tcb, auroraos::kernel::CAP_RIGHT_READ, badge);
+    }
+    if (manifest.has_capability(AppCapability::PowerControl)) {
+        (void)broker.grant_service_capability(
+            ServiceId::Power, tcb, auroraos::kernel::CAP_RIGHT_READ | auroraos::kernel::CAP_RIGHT_WRITE, badge);
+    }
+}
+
 // 解析重定位项引用的符号地址 S。
 // Ok：S 有效；Skip：该重定位项应被跳过（已定义符号边界外）；
-// Unresolved：UNDEF 符号无法解析（硬错误，由调用方打印并中止加载）。
+// Unresolved：UNDEF 符号无法解析或被 Manifest 最小权限策略拦截（硬错误，中止加载）。
 SymbolResolve resolve_relocation_symbol(const Elf32_Sym& sym, const char* sym_name, const char* segment_memory,
-                                        uint32_t min_vaddr, uint32_t max_vaddr, uintptr_t& S) {
+                                        uint32_t min_vaddr, uint32_t max_vaddr, bool restrict_kernel_symbols,
+                                        uintptr_t& S) {
     if (sym.st_shndx == 0) { // UNDEF
+        // [最小权限收敛 symbol_export] 携带 Manifest 且未声明 Hardware 权限的应用，
+        // 仅允许绑定 sys_* 安全系统调用桩，禁止直接链接内核内部导出符号。
+        if (restrict_kernel_symbols && !is_safe_user_symbol(sym_name)) {
+            sys_print("[ElfLoader] Security Error: kernel symbol binding denied by manifest policy: ");
+            sys_print(sym_name);
+            sys_print("\r\n");
+            return SymbolResolve::Unresolved;
+        }
         S = lookup_kernel_symbol(sym_name);
         return S != 0 ? SymbolResolve::Ok : SymbolResolve::Unresolved;
     }
@@ -475,8 +524,10 @@ bool apply_relocations(int fd, const Elf32_Ehdr& ehdr, char* segment_memory, uin
                 const char* sym_name = strtab + sym.st_name;
 
                 uintptr_t S = 0;
-                SymbolResolve resolved =
-                    resolve_relocation_symbol(sym, sym_name, segment_memory, min_vaddr, max_vaddr, S);
+                const bool restrict_kernel_syms =
+                    has_manifest && !embedded_manifest.has_capability(auroraos::runtime::AppCapability::Hardware);
+                SymbolResolve resolved = resolve_relocation_symbol(sym, sym_name, segment_memory, min_vaddr, max_vaddr,
+                                                                   restrict_kernel_syms, S);
                 if (resolved == SymbolResolve::Skip) {
                     continue;
                 }
@@ -744,6 +795,10 @@ bool ElfLoader::load_and_exec(const char* filepath) {
                 auroraos::kernel::ProcessRegionPerm::ReadExecute, 0u);
         }
 #endif
+        // [最小权限能力授权] 仅依据 .aurora_manifest 声明授予对应服务 CSpace 能力；无 manifest 零授权
+        if (has_manifest) {
+            grant_manifest_capabilities(tcb, embedded_manifest, proc->pid);
+        }
     }
 
     VfsManager::instance().close(fd);

@@ -128,6 +128,15 @@ public:
                                                       uint16_t parent_pid = 0, uint32_t mem_quota_bytes = 0,
                                                       bool create_vas = false) noexcept;
 
+    // 一体化启动隔离用户进程：原子完成创建 User 进程 → 注册私有栈区（RW+XN+SRD）与可选数据区（RW+XN）
+    // → 创建 TaskPrivilege::User 主线程 → 挂载绑定；任一步失败完整回滚。
+    [[nodiscard]] ProcessControlBlock* spawn_user_process(const char* name, void (*entry)(void), uint32_t* stack_space,
+                                                          uint32_t stack_size, uint8_t stack_size_pow2,
+                                                          TaskPriority prio = TaskPriority::Normal,
+                                                          uintptr_t data_base = 0, uint32_t data_size = 0,
+                                                          uint8_t data_size_pow2 = 0, uint32_t mem_quota_bytes = 0,
+                                                          TaskControlBlock** out_task = nullptr) noexcept;
+
     // 为进程注册隔离内存区（强制 W^X、防回绕、检查对齐与配额，并重算 CRC32；若有 MMU 则同步映射）
     [[nodiscard]] bool add_region(uint16_t pid, uintptr_t base, uint32_t size_bytes, uint8_t size_pow2, uint8_t perm,
                                   uint8_t subregion_disable = 0) noexcept;
@@ -155,6 +164,12 @@ public:
 
     // 校验地址区间 [addr, addr+len) 是否合法落在该进程的保护域内并满足读写权限与 SRD 约束
     [[nodiscard]] bool validate_process_ptr(uint16_t pid, uintptr_t addr, size_t len, bool need_write) const noexcept;
+
+    // 校验用户态可执行代码指针：
+    //   1  = 落在本进程的只读可执行区 (Execute && !Write)
+    //  -1  = 落在可写区或其他进程的保护域（显式拒绝）
+    //   0  = 未命中任何进程数据区（允许上层继续检查 Flash .text）
+    [[nodiscard]] int validate_process_code_ptr(uint16_t pid, uintptr_t addr) const noexcept;
 
     // 在上下文切换时编程本进程的硬件 MPU/PMP 多区域并清除未使用的旧槽位
     void apply_task_isolation(const TaskControlBlock* next) const noexcept;

@@ -81,6 +81,12 @@ extern "C" [[noreturn]] void aurora_task_exit_trampoline(void) {
     }
 }
 
+// 用户态信号返回跳板（位于只读可执行 .text/Flash，供非特权态 signal handler 返回后执行 SYS_SIGRETURN）
+extern "C" void aurora_user_sigreturn_trampoline(void) {
+    sys_sigreturn();
+    sys_exit();
+}
+
 extern "C" {
 // ================================================================
 // SVC 分发处理函数（由 boot.S 中的 SVC_Handler 调用）

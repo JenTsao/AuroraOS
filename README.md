@@ -23,7 +23,7 @@
   <img src="https://img.shields.io/badge/Storage-LittleFS%20%2B%20PhotonCache-purple.svg" alt="Storage">
   <img src="https://img.shields.io/badge/Script-Lua%205.4.6%20%7C%20QuickJS%20ES2023-yellow.svg" alt="Script">
   <img src="https://img.shields.io/badge/AI-February%20%7C%20LLM%20%2B%20Agent-blueviolet.svg" alt="AI">
-  <img src="https://img.shields.io/badge/Tests-1041%20CTest-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/Tests-1046%20CTest-brightgreen.svg" alt="Tests">
   <img src="https://img.shields.io/badge/CI-33%20Jobs%20%2F%205%20Workflows-green.svg" alt="CI">
   <img src="https://img.shields.io/badge/License-CAOSL%20v2.0-blue.svg" alt="License">
   <img src="https://img.shields.io/badge/Stage-Alpha%20Prototype-lightgrey.svg" alt="Stage">
@@ -77,7 +77,7 @@ AuroraOS 是一个面向资源受限嵌入式终端的研究/开发型 AIOS 平�
 | 目标架构 | ARM Cortex-M0+ / M3 / M4 / M4F / M7 (Thumb-2 / ARMv7E-M)、RISC-V 32 (RV32IMAC)、ARMv8-A AArch64（实验性） |
 | 支持板级（8 个） | TI `lm3s6965-qb` (Cortex-M3, QEMU 主仿真平台)、`qemu_rv32_virt` (RV32IMAC, QEMU + virtio)、`qemu_mps2_an500` (Cortex-M7 + FPv5-SP, QEMU + 大内存 AI/Agent 平台)、`qemu_mps2_an385` (Cortex-M3, CMSDK UART + 4MB SRAM, 默认 Lua VM)、`qemu_mps2_an386` (Cortex-M4 软浮点整数/DSP, CMSDK UART；QEMU cortex-m4 无 VFP)、ST `nucleo_l031k6` (Cortex-M0+, 编译/体积门禁，待真机 HIL)、小米手环 8 `miband8` (Apollo3 M4F, 编译/体积门禁，待真机 HIL)、`qemu_aarch64_virt` (ARMv8-A, 实验性) |
 | 构建系统 | CMake (`>= 3.20`, 严格 ISO C++17) + Kconfig（configure 阶段自动生成至构建目录，支持 `AURORA_KCONFIG_OVERLAY`） |
-| 主机测试 | 1040 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **1041 项 CTest** |
+| 主机测试 | 1045 个 GoogleTest 单元/集成/压力/安全负向测试 + `SdkContractSync` = **1046 项 CTest** |
 | CI/CD | GitHub Actions — **5 个工作流共 35 个 Job**（`build.yml` 27 + `driver_htl.yml` 5 + `codeql.yml` 1 + `fuzz-nightly.yml` 1 + `perf.yml` 1；QEMU 串口断言内置于 6 个 QEMU 构建 Job，其中 AArch64 为 bootstrap 非阻塞观察项，HIL 均为 QEMU 仿真验证） |
 | 开发语言 | C++17（内核 / 子系统 / UI / AI）+ C（驱动 / lwIP / Lua / QuickJS / NimBLE / LittleFS）+ ARM / RISC-V / AArch64 Assembly |
 | 第三方依赖 | lwIP 2.1.3 · Lua 5.4.6 · LittleFS 2.11.3 (git submodule) · QuickJS 2024-01-13 · Apache NimBLE (git submodule + `3rdparty/nimble_port`) · ed25519 · GoogleTest v1.17.0（仅 host 测试，FetchContent 引入） |
@@ -223,7 +223,7 @@ AuroraOS/
 | 内存管理 | FastRAM 8 字节对齐与高速 RAM 优化 | ✅ | `memory_attributes.hpp` 强制 TCB/VNode 8 字节对齐，适配 Cortex-M LDRD/STRD 与 DTCM/CCMRAM |
 | 内存管理 | MemoryPool (O(1) 固定块分配器) | ✅ | 空闲链表，边界检查，双重释放检测 |
 | 内存保护 | MPU Sub-Region Disable (SRD) 硬件栈哨兵 | ✅ | 4KB 区域切分 8×512B 子区域，禁用 subregion 0 实现零内存浪费的硬件栈溢出防御；RISC-V 侧具 PMP 区域配置 |
-| 内存保护 | 进程级隔离 (`ProcessManager` / `ProcessDomain`) | ✅ | 独立进程控制块（TCB 零增量 `process_id`）、4 区域 MPU/PMP 硬件保护域（slots 4..7，W^X 与 CRC32 防篡改，切任务自动禁用旧槽位）、MMU 同进程共享/跨进程隔离 `VirtualAddressSpace`、`SyscallValidator` 跨进程指针阻断、`SYS_GETPID`/`SYS_PROC_EXIT` 与硬件 Fault 进程级级联终止（Host + QEMU） |
+| 内存保护 | 进程级隔离 (`ProcessManager` / `ProcessDomain`) | ✅ | 独立进程控制块、`spawn_user_process` 统一启动原语、4 区域 MPU/PMP 硬件保护域（slots 4..7，W^X 与 CRC32 防篡改，切任务自动禁用旧槽位）、MMU 同进程共享/跨进程隔离 `VirtualAddressSpace`、`SyscallValidator` 跨进程指针与代码指针校验、`SYS_GETPID`/`SYS_PROC_EXIT`/用户态信号跳板 `SYS_SIGRETURN`、硬件 Fault 进程级级联终止与板上 `process_isolation_domain` 自检（Host + QEMU） |
 | 内存保护 | AArch64 MMU + VAS | 🚧 | 4 级 4KB 页表管理 (`arch/arm/cortex-a/mmu/mmu_manager.cpp`)、PTE 位域与 MAIR 配置、虚实转换、权限修改与递归回收；Host 测试通过，QEMU AArch64 目标处于实验性 bootstrap 观察期 |
 | 存储 | VFS (VNode 多态) + RamFS + ProcFS | ✅ | open/read/write/close/lseek/ioctl 完整接口，路径遍历防护，caller 能力校验（跨信任域 IPC fail-closed、内核旁路、Device 能力 rights 匹配、撤销即时生效），8KB M0+ 自适应缩容 |
 | 存储 | LittleFS + PhotonCache (LRU 页缓存) | ✅ | 掉电安全日志式文件系统（inline `lfs_file_config` 缓存 + mount generation 守卫），8 槽 LRU 缓存，脏页延迟写，3 次重试（Host + 非 M0+ 固件；掉电未真机 HIL） |
@@ -269,12 +269,13 @@ AuroraOS/
 | UI | 页面栈 `ScreenNavigator`、命中捕获、控件库与 Complication | ✅ | 8 向转场与定点缓动、边缘滑动返回、递归命中测试/焦点捕获/容器手势拦截、`SwitchView`/`ScrollView`/`ImageView`/`DialogView`/`TextView`(UTF-8/4bpp)/圆角控件与 Complication 数据驱动重绘（Host + miband8 固件） |
 | UI | QuickJS / Lua 声明式 UI 绑定与动态表盘 | ✅ | `apps/js_ui_binding.hpp` 与 `apps/lua_ui_binding.cpp` 暴露 `aurora.ui.*` 控件树与页面栈导航，配 `DynamicWatchFaceScreen` / `DynamicJsWatchFaceScreen` 动态表盘宿主（Host + miband8 编译） |
 | 运行时 | Lua 5.4.6 (`LuaHeap`) & QuickJS ES2023 (`JsHeap`) | ✅ | Lua 32KB 独立 TLSF 池；QuickJS 独立隔离池 + 指令预算中断 + 连续故障熔断器（均通过 Host 测试；默认在 `miband8` 启用，其余板可由 Kconfig 覆盖开启） |
-| 运行时 | ELF 动态加载器 & 应用生命周期 ACB | ✅ | ARM Thumb ELF 加载（User 特权、地址回绕校验、W^X、自动绑定 `ProcessManager` 进程保护域与 MPU 沙盒）；ACB (FOREGROUND/BACKGROUND/SUSPENDED) 动态优先级管理 |
+| 运行时 | ELF 动态加载器 & 应用生命周期 ACB | ✅ | ARM Thumb ELF 加载（User 特权、地址回绕校验、W^X、自动绑定 `ProcessManager` 进程保护域、`ServiceCapBroker` 按 `.aurora_manifest` 最小权限授予 CSpace 能力并收敛 `symbol_export` 内核符号绑定）；ACB (FOREGROUND/BACKGROUND/SUSPENDED) 动态优先级管理 |
 | 运行时 | 意图引擎 IntentEngine (legacy) | 🚧 | 遗留步数规则应用优先级引擎 (`ai/intent_engine.hpp`)，保留兼容，主线已演进至 `ai/february/` |
 | AI 运行时 | February 端侧核心 (EventBus / Intent / Planner / Persona / 三层记忆) | ✅ | header-only、零堆分配、固定容量，传感器/文本规则表 + 唤醒词门控 + 多轮指代 + ≤4 步规划器 + Session/Working/Episodic 三层记忆，受 `ai/february/Kconfig` 裁剪 |
 | AI 运行时 | February SoftBus (`0xFB02`) + 固件闭环集成 | ✅ | 经 `ai/february/firmware_bridge.hpp`（运行时传输回调，无 ODR 违例）编入 `lm3s6965-qb` 与 `miband8` 主循环，打通传感器、`NotificationCenter`、`PowerManager`、`AppControlBlock` 与 `DistributedSoftBus`（入/出站 `0xFB02` 强制 HMAC-SHA256 验签与按 `peer_id` 防重放） |
 | AI 运行时 | February 外接大模型 API (`llm_*.hpp` + `scripts/llm_proxy.py`) | ✅ | 零堆 OpenAI 兼容 Chat Completions 客户端（嵌套感知 JSON 编解码、防 CRLF 注入 HTTP/1.1 + chunked 解码、lwIP Socket TCP 与 UART/BLE CRC32 帧代理传输）；配套零依赖本地 TLS 转发脚本 `scripts/llm_proxy.py`（支持 OpenAI/DeepSeek/Ollama/`--mock`）；默认对窄 SRAM 板关闭，通过 `mps2-an500-llm-agent.config` 一键开启 |
 | AI 运行时 | February 系统级高权限 Agent (`agent_*.hpp`) | ✅ | 策略模式工具注册表 + 有界 ReAct 多步循环 + 本地规则优先回退 (`ask_assistant`)；16 个内置系统工具（7 只读遥测 + 5 服务控制 + 4 高危操作 `task_kill`/`vfs_write`/`fw_control`/`sys_reboot`）；强制 `AgentCap` 分级能力 + 可选内核 `CSpace` 门控 + 高危一次性确认令牌 + `AuditEngine` 审计闭环，接入 `aurorash` `ai`/`agent` 命令 |
+| 服务 | 隔离服务进程化 (`ServiceCapBroker` / `SensorService` / `DisplayService`) | ✅ | `ServiceManager::init_isolated_services()` 将 `SensorService` 与 `DisplayService` 拆分为独立 `User` 进程、独立 MPU 保护域与真实内核 `Endpoint` 能力对象，支持按客户端最小权限铸造 Badge 能力、即时撤销与故障隔离自愈重启（Host） |
 | 服务 | 通知中心 NotificationCenter (`services/notification/`) | ✅ | 优先级堆队列 + 满队列 `critical`/`call` 抢占淘汰保底 + BLE TLV 解析 + `INotificationOverlay` 依赖倒置；已从 `experimental/` 毕业并接入 miband8 固件与 February `FirmwareBridge` |
 | 移植 | Cortex-M3 (`lm3s6965-qb`, QEMU) | ✅ | 主仿真/HIL 平台，完整运行（实测约 67.7KB text / 43.5KB BSS，预算 69.6KB / 46.1KB） |
 | 移植 | RISC-V RV32 (`qemu_rv32_virt`, QEMU) | ✅ | 独立异常向量 + PMP + virtio-net/blk/gpu，通过 QEMU 串口断言与板上 `selftest` |
@@ -288,7 +289,7 @@ AuroraOS/
 | 实验性 | GUIX 图形框架 (`experimental/guix/`) | 🚧 | 窗口合成器 + 多态窗口 + 脏矩形差量合并 + 2D 光栅化原语 + Widget 控件树；仅参与 Host 测试编译，未入固件 |
 | 实验性 | NFC 卡模拟 / WiFi 驱动 (`experimental/`) | 🚧 | NFC 控制器抽象与 WiFi 驱动 (RTL8187L/RTL8812AU) 均已实现并通过 Host 编译/测试，缺物理硬件实测 |
 | 实验性 | SoftGPU (`experimental/drivers/gpu/soft_gpu_device.cpp`) | ❌ | `experimental/` 扩展设备仅参与 Host 测试、无固件构建目标；稳定版软 GPU `drivers/gpu/soft_gpu.cpp` 已编入固件 |
-| 工程 | 主机单元测试 (`tests/`) | ✅ | **1040 个 GoogleTest + `SdkContractSync` = 1041 项 CTest**（覆盖内核调度/同步/IPC/CSpace/进程级隔离/内存、VFS/LittleFS/PhotonCache、网络分层/防火墙/扫描器/BLE/SoftBus、NIDS/HIDS/响应、UI/字体/高斯模糊/浮层、Lua/QuickJS、February 端侧/SoftBus/LLM/Agent、RTC/闹钟/RF/安全负向与实验模块，`ctest -R February` 可单独运行） |
+| 工程 | 主机单元测试 (`tests/`) | ✅ | **1045 个 GoogleTest + `SdkContractSync` = 1046 项 CTest**（覆盖内核调度/同步/IPC/CSpace/进程级隔离与用户态信号跳板/内存、VFS/LittleFS/PhotonCache、网络分层/防火墙/扫描器/BLE/SoftBus、NIDS/HIDS/响应、UI/字体/高斯模糊/浮层、Lua/QuickJS、February 端侧/SoftBus/LLM/Agent、RTC/闹钟/RF/安全负向与实验模块，`ctest -R February` 可单独运行） |
 | 工程 | CI/CD (GitHub Actions) | ✅ | **35 Jobs / 5 Workflows**：`build.yml` (27) + `driver_htl.yml` (5) + `codeql.yml` (1) + `fuzz-nightly.yml` (1) + `perf.yml` (1)；含 8 目标固件构建、QEMU 串口断言与仿真 HIL、ASAN/UBSAN/TSAN、clang-tidy/cppcheck/CodeQL、告警棘轮、大小预算、Kconfig 矩阵、架构依赖扫描与 gitleaks |
 | 工程 | 性能度量 Metrics (DWT) | ✅ | DWT 采样 + QEMU 基准测试套件 (`scripts/benchmark_runner.py`) + 宿主机微基准 (`tests/bench/`) |
 

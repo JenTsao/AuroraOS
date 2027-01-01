@@ -143,6 +143,18 @@ struct SignalAction {
     int sa_flags;
 };
 
+// 用户态信号跳板帧（压入用户态私有栈，由 SYS_SIGRETURN 校验并恢复上下文）
+struct UserSignalFrame {
+    static constexpr uint32_t MAGIC = 0x53494746u; // 'SIGF'
+    uint32_t magic{MAGIC};
+    int32_t signo{0};
+    uint32_t saved_signal_mask{0};
+    uintptr_t saved_pc{0};
+    uintptr_t saved_lr{0};
+    uintptr_t saved_arg0{0};
+    uintptr_t saved_sp{0};
+};
+
 // 工具宏：用于快速操作信号掩码
 #define sigaddset(mask_ptr, signo) (*(mask_ptr) |= (1U << (signo)))
 #define sigdelset(mask_ptr, signo) (*(mask_ptr) &= ~(1U << (signo)))
@@ -226,6 +238,11 @@ struct SecurityContext {
     uint32_t pending_signals;     // 待处理信号位图
     uint32_t signal_mask;         // 被屏蔽的信号位图
     SignalAction sig_actions[16]; // 信号配置表
+    // 用户态信号跳板状态（位于 TaskContext 之后，不影响 PendSV 汇编偏移）
+    uintptr_t active_sig_frame_sp;      // 内核侧权威记录的用户栈信号帧地址（0 = 未在用户态信号上下文）
+    uint32_t pending_user_old_mask;     // 待跳板投递前保存的旧 signal_mask
+    SignalHandler pending_user_handler; // 待在非特权态执行的信号处理函数
+    uint8_t pending_user_sig;           // 待跳板投递的信号号（0 = 无）
 };
 
 // TaskControlBlock: composed from modular contexts, 8-byte aligned for Cortex-M LDRD/STRD and DTCM
@@ -572,6 +589,10 @@ public:
 
         tcb.security.pending_signals = 0;
         tcb.security.signal_mask = 0; // 默认不屏蔽
+        tcb.security.active_sig_frame_sp = 0;
+        tcb.security.pending_user_old_mask = 0;
+        tcb.security.pending_user_handler = nullptr;
+        tcb.security.pending_user_sig = 0;
         for (int i = 0; i < TaskControlBlock::NUM_SIG_ACTIONS; i++) {
             tcb.security.sig_actions[i].sa_handler = nullptr;
             tcb.security.sig_actions[i].sa_mask = 0;
@@ -674,10 +695,20 @@ public:
 
                 // 纵深防御（P0）：dispatch_signals 运行在特权/Handler 上下文，
                 // 绝不允许直接以特权态调用 User 任务的任意函数指针。
+                // 对 User 任务仅安全暂存待投递信号信息，由异常/SVC 返回路径经
+                // SignalTrampoline 压入用户栈并在非特权态执行 + SYS_SIGRETURN 恢复。
                 if (tcb->privilege == static_cast<uint32_t>(TaskPrivilege::User)) {
-                    tcb->security.sig_actions[sig].sa_handler = nullptr;
+                    if (tcb->security.active_sig_frame_sp == 0u && tcb->security.pending_user_sig == 0u) {
+                        tcb->security.pending_user_sig = static_cast<uint8_t>(sig);
+                        tcb->security.pending_user_handler = action.sa_handler;
+                        tcb->security.pending_user_old_mask = old_mask;
+                        // 一次仅暂存一个用户态信号，其余信号保留在 pending_signals 待 sigreturn 后继续投递
+                        return;
+                    }
+                    // 当前已在用户态信号执行中：放回 pending_signals 并恢复掩码，待 sigreturn 后投递
+                    tcb->security.pending_signals |= (1U << sig);
                     tcb->security.signal_mask = old_mask;
-                    continue;
+                    return;
                 }
 
                 // 调用 handler 时开中断，执行完毕后恢复中断
@@ -1110,6 +1141,10 @@ public:
         }
         tcb->security.occupied_mask = 0;
         tcb->security.pending_signals = 0;
+        tcb->security.active_sig_frame_sp = 0;
+        tcb->security.pending_user_old_mask = 0;
+        tcb->security.pending_user_handler = nullptr;
+        tcb->security.pending_user_sig = 0;
         tcb->scheduler.sleep_ticks = 0;
 
         // 5b. 进程解绑：先保存并清零 process_id 再通知 ProcessManager，避免递归重入。

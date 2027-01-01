@@ -1,6 +1,7 @@
 #include "syscall_dispatcher.hpp"
 #include "syscall_validator.hpp"
 #include "syscall_ipc.hpp"
+#include "signal_trampoline.hpp"
 #include "../task/task.hpp"
 #include "../task/process.hpp"
 #include "../task/task_notify.hpp"
@@ -68,6 +69,9 @@ void SyscallDispatcher::dispatch(InterruptFrame* frame, uint8_t svc_number) {
     case SYS_SIGPROCMASK:
         handle_sigprocmask(frame);
         break;
+    case SYS_SIGRETURN:
+        handle_sigreturn(frame);
+        break;
     case SYS_TIMER_CREATE:
         handle_timer_create(frame);
         break;
@@ -125,6 +129,21 @@ void SyscallDispatcher::dispatch(InterruptFrame* frame, uint8_t svc_number) {
     TaskControlBlock* caller = Scheduler::instance().get_current_tcb();
     if (caller) {
         Endpoint::settle_ipc_return_slot(caller);
+        // 若当前 User 任务在本次系统调用期间存在待投递的用户态信号，在异常返回前
+        // 经 SignalTrampoline 压入用户栈帧并改写返回 PC/LR，确保绝不在特权态执行用户回调。
+        if (svc_number != SYS_SIGRETURN && caller->privilege == static_cast<uint32_t>(TaskPrivilege::User) &&
+            caller->security.pending_user_sig != 0u && caller->security.active_sig_frame_sp == 0u &&
+            caller->scheduler.state != TaskState::Terminated) {
+            uintptr_t user_sp = 0u;
+#if defined(ARCH_AARCH64)
+            user_sp = static_cast<uintptr_t>(frame->sp_el0);
+#else
+            user_sp = reinterpret_cast<uintptr_t>(caller->stack_ptr);
+#endif
+            if (user_sp != 0u) {
+                (void)SignalTrampoline::deliver_pending_to_frame(caller, frame, user_sp);
+            }
+        }
     }
 }
 
@@ -431,15 +450,15 @@ void SyscallDispatcher::handle_sigaction(InterruptFrame* frame) {
             frame->arg0 = static_cast<uint32_t>(-1);
             return;
         }
-        // 安全边界（P0）：当前内核在 schedule()（Handler/特权上下文）中同步
-        // 派发信号，尚未实现跨架构非特权态 signal trampoline + sigreturn。
-        // 因此严禁 User 特权任务注册任意自定义函数指针（否则等同于特权态
-        // 任意代码执行提权）；User 任务仅允许传入 nullptr 恢复默认行为，
-        // Kernel 特权任务不受此限。
+        // 安全边界：User 任务允许注册自定义 signal handler，但必须经 validate_user_code_ptr
+        // 严格校验（强制 W^X，禁止指向内核堆/内核数据/其他进程/可写栈数据），且投递时一律走
+        // 用户态 SignalTrampoline + SYS_SIGRETURN，绝不在特权态直接调用。
         if (cur->privilege == static_cast<uint32_t>(TaskPrivilege::User) && new_act.sa_handler != nullptr) {
-            uart_puts("[Kernel] SYS_SIGACTION: user signal handler rejected (no user trampoline)\n");
-            frame->arg0 = static_cast<uint32_t>(-1);
-            return;
+            if (!SyscallValidator::validate_user_code_ptr(reinterpret_cast<const void*>(new_act.sa_handler), cur)) {
+                AUDIT_HOOK_SVC(SYS_SIGACTION, 1);
+                frame->arg0 = static_cast<uint32_t>(-1);
+                return;
+            }
         }
     }
 
@@ -504,6 +523,22 @@ void SyscallDispatcher::handle_sigprocmask(InterruptFrame* frame) {
     }
 
     frame->arg0 = 0;
+}
+
+void SyscallDispatcher::handle_sigreturn(InterruptFrame* frame) {
+    AUDIT_HOOK_SVC(SYS_SIGRETURN, 0);
+    TaskControlBlock* cur = Scheduler::instance().get_current_tcb();
+    if (!cur) {
+        frame->arg0 = static_cast<uint32_t>(-1);
+        return;
+    }
+    if (!SignalTrampoline::handle_sigreturn(cur, frame)) {
+        AUDIT_HOOK_SVC(SYS_SIGRETURN, 1);
+        frame->arg0 = static_cast<uint32_t>(-1);
+        if (cur->scheduler.state == TaskState::Terminated) {
+            Scheduler::instance().schedule();
+        }
+    }
 }
 
 void SyscallDispatcher::handle_ipc_call(InterruptFrame* frame) {

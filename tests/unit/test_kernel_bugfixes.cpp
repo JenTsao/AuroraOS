@@ -633,7 +633,8 @@ TEST(KernelBugfixTest, DispatchSignalsNeverExecutesUserHandlerInPrivilegedContex
 
     Scheduler::instance().dispatch_signals(utask);
     EXPECT_FALSE(user_handler_ran) << "User signal handler must never execute directly in privileged kernel context";
-    EXPECT_EQ(utask->security.sig_actions[SIGUSR1].sa_handler, nullptr);
+    // 信号应被安全暂存供用户态 SignalTrampoline 投递，绝不直接在内核态调用
+    EXPECT_EQ(utask->security.pending_user_sig, static_cast<uint8_t>(SIGUSR1));
 }
 
 TEST(KernelBugfixTest, CopyFromUserToUserAndStrEnforceIsolation) {

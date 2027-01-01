@@ -28,6 +28,7 @@ constexpr uint8_t SYS_IPC_NOTIFY = 0x13; // Reserved for async notify/signal
 constexpr uint8_t SYS_KILL = 0x14;
 constexpr uint8_t SYS_SIGACTION = 0x15;
 constexpr uint8_t SYS_SIGPROCMASK = 0x16;
+constexpr uint8_t SYS_SIGRETURN = 0x17;
 
 // 进程级定时器子系统 (0x18 - 0x1C)
 constexpr uint8_t SYS_TIMER_CREATE = 0x18;
@@ -582,6 +583,26 @@ inline void sys_ipc_reply(uint32_t sender_id, void* reply_msg, uint32_t len) {
                      :
                      : "r"(sender_id), "r"(reply_msg), "r"(len), "i"(SYS_IPC_REPLY)
                      : "r0", "r1", "r2", "memory");
+#endif
+}
+
+inline void sys_sigreturn() {
+#if defined(__x86_64__) || defined(__i386__) || defined(_WIN32)
+    // No-op for host tests
+#elif defined(ARCH_RISCV32)
+    __asm__ volatile("li a7, %0\n\t"
+                     "ecall\n\t"
+                     :
+                     : "i"(SYS_SIGRETURN)
+                     : "a7", "memory");
+#elif defined(ARCH_AARCH64) || defined(__aarch64__)
+    __asm__ volatile("mov x8, %0\n\t"
+                     "svc #0\n\t"
+                     :
+                     : "i"(SYS_SIGRETURN)
+                     : "x8", "memory");
+#else
+    __asm__ volatile("svc %0" : : "i"(SYS_SIGRETURN) : "memory");
 #endif
 }
 

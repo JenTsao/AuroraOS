@@ -73,12 +73,18 @@ __attribute__((weak)) bool kernel_validate_process_ptr(uint16_t /*pid*/, uintptr
                                                        bool /*need_write*/) {
     return false;
 }
+__attribute__((weak)) int kernel_validate_process_code_ptr(uint16_t /*pid*/, uintptr_t /*addr*/) {
+    return 0;
+}
 #else
 void kernel_cleanup_task_timers(uint32_t /*task_id*/) {}
 void kernel_process_on_task_exit(uint16_t /*pid*/, uint32_t /*task_id*/) {}
 void kernel_process_on_scheduler_init(void) {}
 bool kernel_validate_process_ptr(uint16_t /*pid*/, uintptr_t /*addr*/, size_t /*len*/, bool /*need_write*/) {
     return false;
+}
+int kernel_validate_process_code_ptr(uint16_t /*pid*/, uintptr_t /*addr*/) {
+    return 0;
 }
 #endif
 }
@@ -157,6 +163,8 @@ extern "C" void kernel_release_task_wakelocks(uint32_t task_id) {
 extern "C" [[noreturn]] void aurora_task_exit_trampoline(void) {
     while (true) {}
 }
+
+extern "C" void aurora_user_sigreturn_trampoline(void) {}
 
 #include <stdio.h>
 

@@ -2,7 +2,9 @@
 
 #include "syscall.hpp"
 #include "../kernel/task/task.hpp"
+#include "../kernel/task/process.hpp"
 #include "../kernel/core/ipc.hpp"
+#include "../kernel/core/syscall_validator.hpp"
 
 extern "C" void uart_puts(const char* s);
 
@@ -294,6 +296,56 @@ bool case_ipc_blocking_receive_returns_result() {
     return true;
 }
 
+// ── case 6b: process isolation domain (W^X, cross-process ptr deny, fault teardown) ──
+void probe_proc_idle() {
+    for (;;) {
+        Scheduler::instance().sleep_ms(1000);
+    }
+}
+
+bool case_process_isolation_domain() {
+    using namespace auroraos::kernel;
+    auto& pm = ProcessManager::instance();
+
+    static uint32_t proc_a_data[16]{};
+    static uint32_t proc_b_data[16]{};
+
+    TaskControlBlock* ta = nullptr;
+    TaskControlBlock* tb = nullptr;
+    auto* pa = pm.spawn_user_process("st_procA", probe_proc_idle, g_stack_a, sizeof(g_stack_a), 0u, TaskPriority::Low,
+                                     reinterpret_cast<uintptr_t>(proc_a_data), sizeof(proc_a_data), 0u, 0u, &ta);
+    auto* pb = pm.spawn_user_process("st_procB", probe_proc_idle, g_stack_b, sizeof(g_stack_b), 0u, TaskPriority::Low,
+                                     reinterpret_cast<uintptr_t>(proc_b_data), sizeof(proc_b_data), 0u, 0u, &tb);
+    if (!pa || !pb || !ta || !tb || pa->pid == pb->pid) {
+        if (pa) {
+            pm.terminate_process(pa->pid, -1, 0u);
+            pm.reclaim_process(pa->pid);
+        }
+        if (pb) {
+            pm.terminate_process(pb->pid, -1, 0u);
+            pm.reclaim_process(pb->pid);
+        }
+        return false;
+    }
+
+    const bool wx_rejected = !pm.add_region(pa->pid, reinterpret_cast<uintptr_t>(proc_a_data), sizeof(proc_a_data), 0u,
+                                            ProcessRegionPerm::Read | ProcessRegionPerm::Write |
+                                                ProcessRegionPerm::Execute);
+    const bool self_ok = SyscallValidator::validate_user_ptr(proc_a_data, sizeof(proc_a_data), ta, true);
+    const bool cross_denied = !SyscallValidator::validate_user_ptr(proc_b_data, sizeof(proc_b_data), ta, false);
+
+    const uint16_t pid_a = pa->pid;
+    const uint16_t pid_b = pb->pid;
+    pm.terminate_process(pid_a, -1, 0x82u);
+    const bool fault_contained = (pa->state == ProcessState::Faulted) && (ta->scheduler.state == TaskState::Terminated) &&
+                                 (pb->state == ProcessState::Running) && (tb->scheduler.state == TaskState::Ready);
+
+    pm.terminate_process(pid_b, 0, 0u);
+    pm.reclaim_process(pid_a);
+    pm.reclaim_process(pid_b);
+    return wx_rejected && self_ok && cross_denied && fault_contained;
+}
+
 #if defined(CONFIG_WATCHDOG)
 // ── case 7: the scheduler must keep the watchdog fed while multi-tasking ───
 bool case_watchdog_fed() {    WatchdogDriver* wdt = WatchdogManager::instance().get_driver();
@@ -322,6 +374,7 @@ void run_kernel_selftest() {
     report("svc_get_time_roundtrip", case_svc_roundtrip());
     report("stack_canary_detect", case_stack_canary_detect());
     report("ipc_blocking_receive_result", case_ipc_blocking_receive_returns_result());
+    report("process_isolation_domain", case_process_isolation_domain());
 #if defined(CONFIG_WATCHDOG)
     report("watchdog_fed", case_watchdog_fed());
 #endif

@@ -53,3 +53,6 @@ __attribute__((weak)) void kernel_process_on_scheduler_init(void) {}
 __attribute__((weak)) bool kernel_validate_process_ptr(uint16_t, uintptr_t, size_t, bool) {
     return false;
 }
+__attribute__((weak)) int kernel_validate_process_code_ptr(uint16_t, uintptr_t) {
+    return 0;
+}

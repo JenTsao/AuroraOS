@@ -185,6 +185,76 @@ ProcessControlBlock* ProcessManager::create_process(const char* name, TaskPrivil
     return allocated;
 }
 
+ProcessControlBlock* ProcessManager::spawn_user_process(const char* name,
+                                                        void (*entry)(void),
+                                                        uint32_t* stack_space,
+                                                        uint32_t stack_size,
+                                                        uint8_t stack_size_pow2,
+                                                        TaskPriority prio,
+                                                        uintptr_t data_base,
+                                                        uint32_t data_size,
+                                                        uint8_t data_size_pow2,
+                                                        uint32_t mem_quota_bytes,
+                                                        TaskControlBlock** out_task) noexcept {
+    if (!entry || !stack_space || stack_size == 0u) {
+        return nullptr;
+    }
+
+    ProcessControlBlock* proc = create_process(name, TaskPrivilege::User, 0u, mem_quota_bytes, /*create_vas=*/false);
+    if (!proc) {
+        return nullptr;
+    }
+
+    // 1. 创建非特权主线程（若栈对齐则自动计算 SRD 栈哨兵掩码）
+    TaskControlBlock* task = Scheduler::instance().create_task(
+        entry, stack_space, stack_size, prio, stack_size_pow2, TaskPrivilege::User);
+    if (!task) {
+        terminate_process(proc->pid, -1, 0u);
+        reclaim_process(proc->pid);
+        return nullptr;
+    }
+
+    // 2. 注册进程私有栈区（RW + XN，含 SRD 哨兵）
+    const uintptr_t stack_addr = reinterpret_cast<uintptr_t>(stack_space);
+    uint8_t effective_stack_pow2 = 0u;
+    if (stack_size_pow2 >= 5u && stack_size_pow2 <= 17u) {
+        const uintptr_t span = static_cast<uintptr_t>(1u) << stack_size_pow2;
+        if ((stack_addr & (span - 1u)) == 0u && stack_size <= span) {
+            effective_stack_pow2 = stack_size_pow2;
+        }
+    }
+    if (!add_region(proc->pid, stack_addr, stack_size, effective_stack_pow2, ProcessRegionPerm::ReadWrite,
+                    task->memory.subregion_disable)) {
+        Scheduler::instance().terminate_task(task->scheduler.id);
+        terminate_process(proc->pid, -1, 0u);
+        reclaim_process(proc->pid);
+        return nullptr;
+    }
+
+    // 3. 注册可选进程私有数据/缓冲区（RW + XN，严禁执行）
+    if (data_base != 0u && data_size > 0u) {
+        if (!add_region(proc->pid, data_base, data_size, data_size_pow2, ProcessRegionPerm::ReadWrite, 0u)) {
+            Scheduler::instance().terminate_task(task->scheduler.id);
+            terminate_process(proc->pid, -1, 0u);
+            reclaim_process(proc->pid);
+            return nullptr;
+        }
+    }
+
+    // 4. 将任务挂载到进程
+    if (!attach_task(proc->pid, task)) {
+        Scheduler::instance().terminate_task(task->scheduler.id);
+        terminate_process(proc->pid, -1, 0u);
+        reclaim_process(proc->pid);
+        return nullptr;
+    }
+
+    if (out_task) {
+        *out_task = task;
+    }
+    return proc;
+}
+
 bool ProcessManager::add_region(uint16_t pid, uintptr_t base, uint32_t size_bytes, uint8_t size_pow2, uint8_t perm,
                                 uint8_t subregion_disable) noexcept {
     // 1. 强制 W^X：绝不允许任何区域同时具备写权限与执行权限
@@ -471,6 +541,45 @@ bool ProcessManager::validate_process_ptr(uint16_t pid, uintptr_t addr, size_t l
     return false;
 }
 
+int ProcessManager::validate_process_code_ptr(uint16_t pid, uintptr_t addr) const noexcept {
+    if (addr == 0u) {
+        return -1;
+    }
+    // 清除 ARM Thumb 最低位以便与段基址对齐比较
+    const uintptr_t aligned_addr = addr & ~static_cast<uintptr_t>(1u);
+
+    // 先检查是否命中任何活跃进程的保护域
+    for (uint16_t i = 0; i < MAX_PROCESSES; ++i) {
+        const ProcessControlBlock& proc = processes_[i];
+        if (proc.state != ProcessState::Created && proc.state != ProcessState::Running) {
+            continue;
+        }
+        if (!proc.domain.is_valid()) {
+            continue;
+        }
+        for (uint8_t r_idx = 0; r_idx < proc.domain.region_count; ++r_idx) {
+            const ProcessRegion& r = proc.domain.regions[r_idx];
+            if (r.base == 0u || r.size_bytes == 0u) {
+                continue;
+            }
+            const uintptr_t r_end = r.base + r.size_bytes;
+            if (r_end < r.base) {
+                continue;
+            }
+            if (aligned_addr >= r.base && aligned_addr < r_end) {
+                if (proc.pid != pid) {
+                    // 严禁跨进程跳转至其他进程的任何区域
+                    return -1;
+                }
+                const bool is_exec = (r.perm & ProcessRegionPerm::Execute) != 0u;
+                const bool is_write = (r.perm & ProcessRegionPerm::Write) != 0u;
+                return (is_exec && !is_write) ? 1 : -1;
+            }
+        }
+    }
+    return 0;
+}
+
 void ProcessManager::clear_user_mpu_slots() noexcept {
     for (uint8_t slot = ProcessDomain::FIRST_MPU_SLOT; slot <= ProcessDomain::LAST_MPU_SLOT; ++slot) {
         MPU::instance().disable_region(slot);
@@ -555,4 +664,8 @@ extern "C" void kernel_process_on_scheduler_init(void) {
 
 extern "C" bool kernel_validate_process_ptr(uint16_t pid, uintptr_t addr, size_t len, bool need_write) {
     return auroraos::kernel::ProcessManager::instance().validate_process_ptr(pid, addr, len, need_write);
+}
+
+extern "C" int kernel_validate_process_code_ptr(uint16_t pid, uintptr_t addr) {
+    return auroraos::kernel::ProcessManager::instance().validate_process_code_ptr(pid, addr);
 }

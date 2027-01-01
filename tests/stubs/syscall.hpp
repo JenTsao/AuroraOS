@@ -31,6 +31,7 @@ inline constexpr uint8_t SYS_IPC_NOTIFY = 0x13; // Reserved for async notify/sig
 inline constexpr uint8_t SYS_KILL = 0x14;
 inline constexpr uint8_t SYS_SIGACTION = 0x15;
 inline constexpr uint8_t SYS_SIGPROCMASK = 0x16;
+inline constexpr uint8_t SYS_SIGRETURN = 0x17;
 
 inline constexpr uint8_t SYS_TIMER_CREATE = 0x18;
 inline constexpr uint8_t SYS_TIMER_START = 0x19;
@@ -142,6 +143,8 @@ inline int sys_sigaction(int sig, const void* act, void* oldact) noexcept {
 inline int sys_sigprocmask(int how, const uint32_t* set, uint32_t* oldset) noexcept {
     return 0;
 }
+
+inline void sys_sigreturn() noexcept {}
 
 inline int sys_open_device(const char* name, uint32_t dst_slot, uint32_t rights) noexcept {
     (void)name; (void)dst_slot; (void)rights;

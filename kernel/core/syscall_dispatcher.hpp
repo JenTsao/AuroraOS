@@ -35,6 +35,7 @@ private:
     static void handle_kill(InterruptFrame* frame);
     static void handle_sigaction(InterruptFrame* frame);
     static void handle_sigprocmask(InterruptFrame* frame);
+    static void handle_sigreturn(InterruptFrame* frame);
     static void handle_ipc_call(InterruptFrame* frame);
     static void handle_ipc_receive(InterruptFrame* frame);
     static void handle_ipc_reply(InterruptFrame* frame);

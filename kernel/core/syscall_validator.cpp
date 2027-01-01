@@ -9,6 +9,7 @@
 #include "../mm/mmu.hpp"
 
 extern "C" bool kernel_validate_process_ptr(uint16_t pid, uintptr_t addr, size_t len, bool need_write);
+extern "C" int kernel_validate_process_code_ptr(uint16_t pid, uintptr_t addr);
 
 #if defined(AURORA_HOST_TEST)
 extern "C" {
@@ -225,6 +226,76 @@ bool SyscallValidator::validate_user_ptr(const void* ptr, size_t len,
     // 此前版本在尾部用同一 stack_base/size 再跑一遍 4 参重载——
     // 前文已检查且失败，属死代码且制造"存在额外放行路径"的错觉，已删除。
     return false;
+}
+
+bool SyscallValidator::validate_user_code_ptr(const void* fn_ptr, const TaskControlBlock* task) noexcept {
+    if (!fn_ptr || !task) {
+        return false;
+    }
+    const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(fn_ptr);
+    const uintptr_t addr = raw_addr & ~static_cast<uintptr_t>(1u); // 兼容 Thumb LSB=1
+
+    // 1. 严禁跳转到内核堆或内核 Data/BSS（W^X 与特权隔离防线）
+    if (KernelHeap::instance().contains(reinterpret_cast<const void*>(addr), 1u)) {
+        return false;
+    }
+    const uintptr_t heap_s = sym_val(_heap_start);
+    const uintptr_t heap_e = sym_val(_heap_end);
+    if (heap_s != heap_e && addr >= heap_s && addr < heap_e) {
+        return false;
+    }
+    const uintptr_t data_s = sym_val(_sdata);
+    const uintptr_t data_e = sym_val(_edata);
+    if (data_s != data_e && addr >= data_s && addr < data_e) {
+        return false;
+    }
+    const uintptr_t bss_s = sym_val(_sbss);
+    const uintptr_t bss_e = sym_val(_ebss);
+    if (bss_s != bss_e && addr >= bss_s && addr < bss_e) {
+        return false;
+    }
+
+    // 2. 严禁跳转到自身私有栈（防止栈上 Shellcode 执行）
+    if (task->memory.size_pow2 > 0u && task->memory.size_pow2 < 32u) {
+        const size_t stack_sz = static_cast<size_t>(1u) << task->memory.size_pow2;
+        if (addr >= task->memory.stack_base && addr < task->memory.stack_base + stack_sz) {
+            return false;
+        }
+    }
+
+    // 3. 进程保护域校验：命中自身 RX 区域直接放行，命中可写区或其他进程区域直接拒绝
+    const int proc_check = kernel_validate_process_code_ptr(task->security.process_id, addr);
+    if (proc_check > 0) {
+        return true;
+    }
+    if (proc_check < 0) {
+        return false;
+    }
+
+    // 4. 若任务绑定 MMU 虚拟地址空间，要求目标页映射为 User | Execute 且不可写 (W^X)
+    if (task->memory.vasp != nullptr) {
+        uintptr_t pa = 0;
+        MapFlags flags = MapFlags::None;
+        if (!task->memory.vasp->translate(addr, &pa, &flags)) {
+            return false;
+        }
+        return test_flags(flags, MapFlags::User) && test_flags(flags, MapFlags::Execute) &&
+               !test_flags(flags, MapFlags::Write);
+    }
+
+    // 5. MCU 固件非 MMU 场景：允许内置 User 任务跳转到只读 Flash .text
+    const uintptr_t flash_s = sym_val(_flash_start);
+    const uintptr_t flash_e = sym_val(_flash_end);
+    if (flash_s != flash_e) {
+        return addr >= flash_s && addr < flash_e;
+    }
+
+    // 6. 宿主机单元测试（_flash_start == _flash_end == 0）：已排除堆/数据/栈/其他进程域，允许合法代码指针
+#if defined(AURORA_HOST_TEST)
+    return true;
+#else
+    return false;
+#endif
 }
 
 namespace {

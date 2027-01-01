@@ -93,6 +93,7 @@ set(AURORA_SOURCES_UNDER_TEST
     "${AURORA_ROOT}/kernel/core/device.cpp"
     "${AURORA_ROOT}/kernel/core/syscall_dispatcher.cpp"
     "${AURORA_ROOT}/kernel/core/syscall_validator.cpp"
+    "${AURORA_ROOT}/kernel/core/signal_trampoline.cpp"
     "${AURORA_ROOT}/kernel/core/ipc.cpp"
     "${AURORA_ROOT}/kernel/mm/mmu.cpp"
     "${AURORA_ROOT}/arch/arm/cortex-a/mmu/mmu_manager.cpp"
@@ -201,6 +202,7 @@ set(TEST_SOURCES
     unit/test_mmu_subsystem.cpp
     unit/test_process_timer.cpp
     unit/test_process_isolation.cpp
+    unit/test_process_isolation_deep.cpp
     unit/test_july_kernel_core.cpp
     unit/test_app_manifest_sandbox.cpp
     unit/test_microservices_client.cpp
