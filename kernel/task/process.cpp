@@ -12,8 +12,8 @@ namespace kernel {
 
 namespace {
 
-bool hits_disabled_srd(uintptr_t range_start, uintptr_t range_end, uintptr_t region_base,
-                       size_t region_size, uint8_t srd_mask) noexcept {
+bool hits_disabled_srd(uintptr_t range_start, uintptr_t range_end, uintptr_t region_base, size_t region_size,
+                       uint8_t srd_mask) noexcept {
     if (srd_mask == 0u || region_size < 256u) {
         return false;
     }
@@ -129,11 +129,8 @@ void ProcessManager::reclaim_deferred_vasp() noexcept {
 #endif
 }
 
-ProcessControlBlock* ProcessManager::create_process(const char* name,
-                                                    TaskPrivilege priv,
-                                                    uint16_t parent_pid,
-                                                    uint32_t mem_quota_bytes,
-                                                    bool create_vas) noexcept {
+ProcessControlBlock* ProcessManager::create_process(const char* name, TaskPrivilege priv, uint16_t parent_pid,
+                                                    uint32_t mem_quota_bytes, bool create_vas) noexcept {
     reclaim_deferred_vasp();
 
     // 若需要 MMU 独立地址空间，在开中断线程上下文先分配页表，避免在 IrqGuard 内调用堆分配
@@ -188,11 +185,7 @@ ProcessControlBlock* ProcessManager::create_process(const char* name,
     return allocated;
 }
 
-bool ProcessManager::add_region(uint16_t pid,
-                                uintptr_t base,
-                                uint32_t size_bytes,
-                                uint8_t size_pow2,
-                                uint8_t perm,
+bool ProcessManager::add_region(uint16_t pid, uintptr_t base, uint32_t size_bytes, uint8_t size_pow2, uint8_t perm,
                                 uint8_t subregion_disable) noexcept {
     // 1. 强制 W^X：绝不允许任何区域同时具备写权限与执行权限
     if ((perm & ProcessRegionPerm::Write) && (perm & ProcessRegionPerm::Execute)) {

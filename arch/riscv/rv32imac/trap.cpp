@@ -133,8 +133,8 @@ uint32_t* trap_handler_c(uint32_t* sp) {
             if (from_umode && g_current_tcb_ptr) {
                 TaskControlBlock* offending = g_current_tcb_ptr;
                 if (offending->security.process_id != 0u) {
-                    auroraos::kernel::ProcessManager::instance().terminate_process(
-                        offending->security.process_id, -1, mcause);
+                    auroraos::kernel::ProcessManager::instance().terminate_process(offending->security.process_id, -1,
+                                                                                   mcause);
                 } else {
                     Scheduler::instance().terminate_task(offending->scheduler.id);
                 }

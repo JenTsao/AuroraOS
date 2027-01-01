@@ -40,7 +40,7 @@ struct ProcessRegion {
     uint8_t size_pow2{0};         // 非 0 表示参与硬件 MPU/PMP 编程，范围 [5..17]
     uint8_t subregion_disable{0}; // MPU SRD 子区域禁用位图
     uint8_t perm{ProcessRegionPerm::None};
-    uint8_t mpu_slot{0};          // 硬件槽位 [4..7]
+    uint8_t mpu_slot{0}; // 硬件槽位 [4..7]
 };
 
 // 进程多区域硬件保护域（最多 4 个区域映射到 MPU/PMP slots 4..7，带 CRC32 完整性校验）
@@ -92,13 +92,13 @@ enum class ProcessState : uint8_t {
 
 // 进程控制块（定长静态分配，零热路径堆开销）
 struct ProcessControlBlock {
-    uint16_t pid{0};          // 1..MAX_PROCESSES（0 保留为内核伪进程）
+    uint16_t pid{0}; // 1..MAX_PROCESSES（0 保留为内核伪进程）
     uint16_t parent_pid{0};
     ProcessState state{ProcessState::Unallocated};
     TaskPrivilege privilege{TaskPrivilege::User};
     int32_t exit_code{0};
     uint32_t fault_code{0};
-    uint32_t thread_mask{0};  // 成员任务位掩码 (bit i = 1 表示 task_id i 属于本进程)
+    uint32_t thread_mask{0}; // 成员任务位掩码 (bit i = 1 表示 task_id i 属于本进程)
     uint32_t primary_task_id{0xFFFFFFFFu};
     ProcessDomain domain{};
     VirtualAddressSpace* vasp{nullptr};
@@ -124,18 +124,12 @@ public:
     void reset() noexcept;
 
     // 创建新进程；若 create_vas=true 且平台支持 MMU，自动创建独立 VirtualAddressSpace
-    [[nodiscard]] ProcessControlBlock* create_process(const char* name,
-                                                      TaskPrivilege priv = TaskPrivilege::User,
-                                                      uint16_t parent_pid = 0,
-                                                      uint32_t mem_quota_bytes = 0,
+    [[nodiscard]] ProcessControlBlock* create_process(const char* name, TaskPrivilege priv = TaskPrivilege::User,
+                                                      uint16_t parent_pid = 0, uint32_t mem_quota_bytes = 0,
                                                       bool create_vas = false) noexcept;
 
     // 为进程注册隔离内存区（强制 W^X、防回绕、检查对齐与配额，并重算 CRC32；若有 MMU 则同步映射）
-    [[nodiscard]] bool add_region(uint16_t pid,
-                                  uintptr_t base,
-                                  uint32_t size_bytes,
-                                  uint8_t size_pow2,
-                                  uint8_t perm,
+    [[nodiscard]] bool add_region(uint16_t pid, uintptr_t base, uint32_t size_bytes, uint8_t size_pow2, uint8_t perm,
                                   uint8_t subregion_disable = 0) noexcept;
 
     // 将任务挂载至进程（User 进程拒绝挂载 Kernel 任务；自动共享进程 MMU 地址空间）
@@ -169,6 +163,7 @@ public:
     static void clear_user_mpu_slots() noexcept;
 
     [[nodiscard]] uint32_t get_active_process_count() const noexcept;
+
     [[nodiscard]] uint32_t get_pending_deferred_vasp_count() const noexcept {
         return deferred_vasp_count_;
     }

@@ -222,7 +222,7 @@ struct IpcContext {
 struct SecurityContext {
     auroraos::kernel::Capability cspace[auroraos::kernel::MAX_CSPACE_SLOTS];
     uint16_t occupied_mask;       // 16 槽位占用位图 (bit i = 1 表示 slot i 已分配/非 Null)
-    uint16_t process_id;          // 所属进程 ID (0 = 内核/未绑定进程；复用原有 2 字节填充，TCB 零增量)
+    uint16_t process_id; // 所属进程 ID (0 = 内核/未绑定进程；复用原有 2 字节填充，TCB 零增量)
     uint32_t pending_signals;     // 待处理信号位图
     uint32_t signal_mask;         // 被屏蔽的信号位图
     SignalAction sig_actions[16]; // 信号配置表

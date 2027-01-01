@@ -125,8 +125,8 @@ extern "C" InterruptFrame* sync_handler_c(InterruptFrame* frame) {
         TaskControlBlock* offending = g_current_tcb_ptr;
         offending->stack_ptr = reinterpret_cast<uint32_t*>(frame);
         if (offending->security.process_id != 0u) {
-            auroraos::kernel::ProcessManager::instance().terminate_process(
-                offending->security.process_id, -1, static_cast<uint32_t>(esr));
+            auroraos::kernel::ProcessManager::instance().terminate_process(offending->security.process_id, -1,
+                                                                           static_cast<uint32_t>(esr));
         } else {
             Scheduler::instance().terminate_task(offending->scheduler.id);
         }
