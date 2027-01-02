@@ -31,6 +31,8 @@ set(BOARD_INCLUDE_DIRS
     ${CMAKE_SOURCE_DIR}/vfs
     ${CMAKE_SOURCE_DIR}/apps
     ${CMAKE_SOURCE_DIR}/apps/magie
+    ${CMAKE_SOURCE_DIR}/apps/magie/input
+    ${CMAKE_SOURCE_DIR}/apps/magie/power
     ${CMAKE_SOURCE_DIR}/apps/magie/ui
     ${CMAKE_SOURCE_DIR}/3rdparty/littlefs
     ${CMAKE_SOURCE_DIR}/drivers/display

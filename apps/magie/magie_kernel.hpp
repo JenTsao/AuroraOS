@@ -11,6 +11,8 @@
 #include "co5300_driver.hpp"
 #include "cst820_driver.hpp"
 #include "frame_scheduler_v2.hpp"
+#include "magie_input_router.hpp"
+#include "magie_power_controller.hpp"
 #include "magie_ui_app.hpp"
 #include "memory.hpp"
 #include "pcf8563_driver.hpp"
@@ -35,11 +37,11 @@ struct MagieSystemState {
 
     uint32_t ui_frames = 0;
     uint32_t daemon_ticks = 0;
-    power::Axp2101Status pmic_status{};
+    auroraos::power::Axp2101Status pmic_status{};
     uint16_t vbat_mv = 0;
     uint8_t battery_pct = 0;
     sensor::Qmi8658Sample imu_sample{};
-    input::Cst820Point last_touch{};
+    auroraos::input::Cst820Point last_touch{};
     bool user_button_pressed = false;
     bool power_button_pressed = false;
 };
@@ -49,8 +51,8 @@ inline MagieSystemState& system_state() noexcept {
     return state;
 }
 
-inline power::Axp2101Driver& pmic_driver() noexcept {
-    static power::Axp2101Driver drv;
+inline auroraos::power::Axp2101Driver& pmic_driver() noexcept {
+    static auroraos::power::Axp2101Driver drv;
     return drv;
 }
 
@@ -64,8 +66,8 @@ inline sensor::Qmi8658Driver& imu_driver() noexcept {
     return drv;
 }
 
-inline input::Cst820Driver& touch_driver() noexcept {
-    static input::Cst820Driver drv;
+inline auroraos::input::Cst820Driver& touch_driver() noexcept {
+    static auroraos::input::Cst820Driver drv;
     return drv;
 }
 
@@ -140,8 +142,9 @@ inline void probe_board_peripherals() {
 inline void magie_ui_task() {
     MagieSystemState& st = system_state();
     ui::MagieUiApp& app = ui::MagieUiApp::instance();
+    power::MagiePowerController& pwr = power::MagiePowerController::instance();
     for (;;) {
-        if (st.display_ready) {
+        if (st.display_ready && pwr.is_display_on()) {
             ui::MagieUiTelemetry t{};
             t.battery_pct = st.battery_pct;
             t.vbat_mv = st.vbat_mv;
@@ -177,32 +180,40 @@ inline void magie_daemon_task() {
     constexpr uint32_t kDaemonPeriodMs = 20u;
     MagieSystemState& st = system_state();
     hal::IGpioHal* gpio = hal::get_gpio_hal();
+    ui::MagieUiApp& app = ui::MagieUiApp::instance();
+    power::MagiePowerController& pwr = power::MagiePowerController::instance();
+    input::MagieInputRouter& router = input::MagieInputRouter::instance();
 
     for (;;) {
         ++st.daemon_ticks;
+        const uint32_t now_ms = st.daemon_ticks * kDaemonPeriodMs;
 
         if (gpio) {
             const bool user_lvl = gpio->read_pin(PIN_BUTTON_USER);
             const bool pwr_lvl = gpio->read_pin(PIN_BUTTON_POWER);
             st.user_button_pressed = (user_lvl == (BUTTON_USER_ACTIVE_LEVEL != 0));
             st.power_button_pressed = (pwr_lvl == (BUTTON_POWER_ACTIVE_LEVEL != 0));
+            router.feed_buttons(st.user_button_pressed, st.power_button_pressed, kDaemonPeriodMs, app, pwr);
         }
 
-        if (st.touch_ready) {
-            touch_driver().read_touch(st.last_touch);
+        if (st.touch_ready && touch_driver().read_touch(st.last_touch)) {
+            router.feed_touch(st.last_touch, now_ms, app, pwr);
         }
 
-        if (st.imu_ready) {
-            imu_driver().read_sample(st.imu_sample);
+        if (st.imu_ready && imu_driver().read_sample(st.imu_sample)) {
+            pwr.on_imu_sample(st.imu_sample, kDaemonPeriodMs);
         }
 
         // Poll PMIC at 1 Hz (every 50 ticks * 20 ms)
         if (st.pmic_ready && (st.daemon_ticks % 50u) == 0u) {
-            pmic_driver().read_status(st.pmic_status);
-            pmic_driver().read_vbat_mv(st.vbat_mv);
-            pmic_driver().read_battery_percent(st.battery_pct);
+            if (pmic_driver().read_status(st.pmic_status)) {
+                pmic_driver().read_vbat_mv(st.vbat_mv);
+                pmic_driver().read_battery_percent(st.battery_pct);
+                pwr.on_pmic_update(st.pmic_status, st.battery_pct);
+            }
         }
 
+        pwr.on_tick(kDaemonPeriodMs);
         Scheduler::instance().sleep_ms(kDaemonPeriodMs);
     }
 }
@@ -217,10 +228,24 @@ inline void handle_shell_command(const char* cmd) {
         uart_puts("Magie S31 V2 commands:\n"
                   "  help          - Show commands\n"
                   "  status        - Show PMIC/RTC/IMU/Touch/Display/Storage/PSRAM state\n"
+                  "  power         - Show power state machine and wake reason\n"
                   "  page <0..3>   - Switch round UI screen (0:ornament 1:watch 2:hub 3:power)\n"
                   "  bright <0..3> - Set display brightness preset\n"
                   "  free          - Show KernelHeap usage\n"
                   "  ps            - Show scheduler task counters\n");
+        return;
+    }
+
+    if (strcmp(cmd, "power") == 0) {
+        const power::MagiePowerController& pwr = power::MagiePowerController::instance();
+        uart_puts("Power state=");
+        uart_puts(power::MagiePowerController::state_name(pwr.state()));
+        uart_puts(" wake=");
+        uart_puts(power::MagiePowerController::wake_reason_name(pwr.last_wake_reason()));
+        uart_puts(" bat=");
+        print_u32(pwr.battery_percent());
+        uart_puts("% vbus=");
+        uart_puts(pwr.vbus_connected() ? "1\n" : "0\n");
         return;
     }
 
@@ -344,6 +369,9 @@ extern "C" void magie_kernel_main(void) {
     }
 
     auroraos::magie::probe_board_peripherals();
+    auroraos::magie::power::MagiePowerController::instance().init(&auroraos::magie::display_driver(),
+                                                                  &auroraos::magie::imu_driver());
+    auroraos::magie::input::MagieInputRouter::instance().reset();
     auroraos::magie::ui::MagieUiApp::instance().init(&auroraos::magie::display_driver(), auroraos::hal::get_gpio_hal(),
                                                      PIN_LCD_TE);
 

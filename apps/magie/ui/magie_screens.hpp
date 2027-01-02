@@ -51,7 +51,7 @@ struct MagieUiTelemetry {
     uint8_t day = 2;
     uint8_t battery_pct = 100;
     uint16_t vbat_mv = 4150;
-    power::Axp2101ChargeState charge_state = power::Axp2101ChargeState::kNone;
+    auroraos::power::Axp2101ChargeState charge_state = auroraos::power::Axp2101ChargeState::kNone;
     bool vbus_good = false;
     bool imu_active = false;
     bool storage_mounted = false;
