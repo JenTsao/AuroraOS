@@ -1,7 +1,9 @@
 #include "../../../hal/gpio_hal.hpp"
 #include "../../../hal/i2c_hal.hpp"
 #include "../../../hal/i2s_hal.hpp"
+#include "../../../hal/secure_storage_hal.hpp"
 #include "../../../hal/spi_hal.hpp"
+#include "../../../apps/magie/security/magie_secure_storage.hpp"
 #include "board.h"
 
 namespace auroraos {
@@ -178,6 +180,8 @@ Esp32S31GpioHal g_gpio_hal;
 Esp32S31I2cHal g_i2c0_hal;
 Esp32S31SpiHal g_spi2_hal;
 Esp32S31I2sHal g_i2s0_hal;
+// Fail-closed until eFuse block is verified and provisioned on physical silicon.
+magie::security::Esp32S31EfuseSecureStorage g_efuse_secure_storage(nullptr);
 
 } // namespace
 
@@ -204,6 +208,10 @@ II2sHal* get_i2s_hal(int bus_id) {
         return &g_i2s0_hal;
     }
     return nullptr;
+}
+
+ISecureStorageHal* get_secure_storage_hal() {
+    return &g_efuse_secure_storage;
 }
 
 } // namespace hal

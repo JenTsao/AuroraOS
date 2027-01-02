@@ -12,15 +12,19 @@
 #include "cst820_driver.hpp"
 #include "es8311_driver.hpp"
 #include "frame_scheduler_v2.hpp"
+#include "magie_acc_proto.hpp"
 #include "magie_app_bridge.hpp"
 #include "magie_asset_player.hpp"
 #include "magie_haptic.hpp"
 #include "magie_input_router.hpp"
+#include "magie_ota_security.hpp"
 #include "magie_power_controller.hpp"
+#include "magie_sync_proto.hpp"
 #include "magie_ui_app.hpp"
 #include "memory.hpp"
 #include "pcf8563_driver.hpp"
 #include "qmi8658_driver.hpp"
+#include "secure_storage_hal.hpp"
 #include "syscall_dispatcher.hpp"
 #include "task.hpp"
 #include "uart.h"
@@ -96,6 +100,21 @@ inline media::MagieAssetManager& asset_manager() noexcept {
     return mgr;
 }
 
+inline proto::AccHostSession& acc_session() noexcept {
+    static proto::AccHostSession sess;
+    return sess;
+}
+
+inline proto::MagieSyncService& sync_service() noexcept {
+    static proto::MagieSyncService svc;
+    return svc;
+}
+
+inline security::MagieOtaSecurity& ota_security() noexcept {
+    static security::MagieOtaSecurity ota;
+    return ota;
+}
+
 inline void print_u32(uint32_t val) {
     char buf[12];
     int i = 0;
@@ -162,6 +181,10 @@ inline void probe_board_peripherals() {
 
     haptic_service().init(gpio, PIN_HAPTIC);
     asset_manager().reset();
+    acc_session().reset();
+    sync_service().bind(&rtc_driver(), &asset_manager());
+    ota_security().reset();
+    ota_security().begin_pending_verify();
 }
 
 // =============================================================================
@@ -244,6 +267,7 @@ inline void magie_daemon_task() {
         pwr.on_tick(kDaemonPeriodMs);
         haptic_service().on_tick(kDaemonPeriodMs);
         asset_manager().advance_time(kDaemonPeriodMs);
+        ota_security().on_tick(kDaemonPeriodMs);
         Scheduler::instance().sleep_ms(kDaemonPeriodMs);
     }
 }
@@ -264,6 +288,9 @@ inline void handle_shell_command(const char* cmd) {
                   "  beep          - Play 880 Hz audio confirmation tone\n"
                   "  haptic <0..3> - Trigger haptic feedback waveform\n"
                   "  asset <n|m>   - Next asset (n) or toggle IMG/GIF mode (m)\n"
+                  "  acc           - Show H2 pogo accessory session state\n"
+                  "  sec           - Show eFuse secure storage & OTA rollback status\n"
+                  "  ota confirm   - Confirm current image valid (clear PENDING_VERIFY)\n"
                   "  free          - Show KernelHeap usage\n"
                   "  ps            - Show scheduler task counters\n");
         return;
@@ -291,6 +318,35 @@ inline void handle_shell_command(const char* cmd) {
     if (strcmp(cmd, "asset m") == 0) {
         miniapp::MagieMiniAppHost::instance().toggle_mode();
         uart_puts("Toggled IMG/GIF mode\n");
+        return;
+    }
+
+    if (strcmp(cmd, "acc") == 0) {
+        const auto& acc = acc_session();
+        uart_puts("H2 acc_proto: ");
+        uart_puts(acc.connected() ? "CONNECTED name=" : "DISCONNECTED");
+        if (acc.connected()) {
+            uart_puts(acc.device_info().name);
+        }
+        uart_puts(" dropped=");
+        print_u32(acc.dropped_frames());
+        uart_puts("\n");
+        return;
+    }
+
+    if (strcmp(cmd, "sec") == 0) {
+        auto* sec_hal = hal::get_secure_storage_hal();
+        const bool provisioned = sec_hal && sec_hal->is_provisioned();
+        uart_puts("eFuse key=");
+        uart_puts(provisioned ? "PROVISIONED" : "UNPROVISIONED(fail-closed)");
+        uart_puts(" OTA=");
+        uart_puts(security::MagieOtaSecurity::rollback_state_name(ota_security().rollback_state()));
+        uart_puts("\n");
+        return;
+    }
+
+    if (strcmp(cmd, "ota confirm") == 0) {
+        uart_puts(ota_security().confirm_app_valid() ? "OTA image confirmed VALID\n" : "OTA rollback required\n");
         return;
     }
 

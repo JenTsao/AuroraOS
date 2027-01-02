@@ -35,6 +35,8 @@ set(BOARD_INCLUDE_DIRS
     ${CMAKE_SOURCE_DIR}/apps/magie/media
     ${CMAKE_SOURCE_DIR}/apps/magie/miniapp
     ${CMAKE_SOURCE_DIR}/apps/magie/power
+    ${CMAKE_SOURCE_DIR}/apps/magie/proto
+    ${CMAKE_SOURCE_DIR}/apps/magie/security
     ${CMAKE_SOURCE_DIR}/apps/magie/ui
     ${CMAKE_SOURCE_DIR}/3rdparty/littlefs
     ${CMAKE_SOURCE_DIR}/drivers/audio
@@ -62,7 +64,6 @@ set(BOARD_COMPILE_DEFINITIONS
     AURORA_FB_CHUNK_HEIGHT=32
     AURORA_FB_HEIGHT=AURORA_UI_BAND_H
     CONFIG_OTA_DEV_MODE=1
-    DEBUG_BYPASS_SOFTBUS_KEY
     SOC_ESPRESSIF_ESP32S31=1
     ${ARCH_COMPILE_DEFINITIONS}
 )

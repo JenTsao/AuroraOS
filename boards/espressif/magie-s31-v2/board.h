@@ -135,6 +135,13 @@
 #define PIN_ACC_UART_RX 47
 
 // -----------------------------------------------------------------------------
+// 5.1 eFuse / OTP Secure Storage (fail-closed per-device SoftBus key)
+//     Placeholder base address; verify against ESP32-S31 TRM before silicon.
+// -----------------------------------------------------------------------------
+#define BOARD_EFUSE_SOFTBUS_KEY_ADDR 0x600B0000UL
+#define BOARD_EFUSE_SOFTBUS_MAGIC 0x534F4654UL // "SOFT"
+
+// -----------------------------------------------------------------------------
 // 6. Board Initialization & HAL Accessors
 // -----------------------------------------------------------------------------
 #ifdef __cplusplus
