@@ -52,6 +52,7 @@ BOARD_SYMBOLS = {
     "qemu_mps2_an500": "BOARD_QEMU_MPS2_AN500",
     "qemu_mps2_an385": "BOARD_QEMU_MPS2_AN385",
     "qemu_mps2_an386": "BOARD_QEMU_MPS2_AN386",
+    "magie_s31_v2": "BOARD_MAGIE_S31_V2",
 }
 
 

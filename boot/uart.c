@@ -21,6 +21,56 @@ int uart_getc_nb(char* c) {
     return 0;
 }
 
+#elif defined(SOC_ESPRESSIF_ESP32S31)
+
+// Espressif ESP32-S31 UART0 FIFO driver (Magie S31 V2).
+// Register offsets follow Espressif UART controller layout:
+//   +0x00 UART_FIFO_REG   : [7:0] TX/RX FIFO data byte
+//   +0x1C UART_STATUS_REG : [7:0] RXFIFO_CNT, [23:16] TXFIFO_CNT
+// NOTE: BOARD_UART0_BASE must be verified against final ESP32-S31 TRM before
+// flashing physical silicon; ROM bootloader leaves UART0 enabled at 115200 8N1.
+#define ESP32S31_UART_REG(off) (*(volatile uint32_t*)(uintptr_t)(BOARD_UART0_BASE + (off)))
+#define ESP32S31_UART_FIFO_OFF 0x00u
+#define ESP32S31_UART_STATUS_OFF 0x1Cu
+#define ESP32S31_UART_RXFIFO_CNT_MASK 0xFFu
+#define ESP32S31_UART_TXFIFO_CNT_SHIFT 16u
+#define ESP32S31_UART_TXFIFO_CNT_MASK 0xFFu
+#define ESP32S31_UART_FIFO_DEPTH 128u
+
+void uart_init(void) {
+    // ROM bootloader initializes UART0 at 115200 8N1 on 40 MHz XTAL.
+}
+
+void uart_putc(char c) {
+    while (((ESP32S31_UART_REG(ESP32S31_UART_STATUS_OFF) >> ESP32S31_UART_TXFIFO_CNT_SHIFT) &
+            ESP32S31_UART_TXFIFO_CNT_MASK) >= (ESP32S31_UART_FIFO_DEPTH - 1u)) {
+    }
+    ESP32S31_UART_REG(ESP32S31_UART_FIFO_OFF) = (uint32_t)(uint8_t)c;
+}
+
+char uart_getc(void) {
+    while ((ESP32S31_UART_REG(ESP32S31_UART_STATUS_OFF) & ESP32S31_UART_RXFIFO_CNT_MASK) == 0u) {
+    }
+    return (char)(ESP32S31_UART_REG(ESP32S31_UART_FIFO_OFF) & 0xFFu);
+}
+
+void uart_puts(const char* s) {
+    while (*s) {
+        if (*s == '\n') {
+            uart_putc('\r');
+        }
+        uart_putc(*s++);
+    }
+}
+
+int uart_getc_nb(char* c) {
+    if ((ESP32S31_UART_REG(ESP32S31_UART_STATUS_OFF) & ESP32S31_UART_RXFIFO_CNT_MASK) == 0u) {
+        return 0;
+    }
+    *c = (char)(ESP32S31_UART_REG(ESP32S31_UART_FIFO_OFF) & 0xFFu);
+    return 1;
+}
+
 #elif defined(ARCH_RISCV32)
 
 // NS16550A UART driver for QEMU RISC-V virt.

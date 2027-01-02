@@ -71,6 +71,9 @@ elseif(BOARD STREQUAL "qemu_mps2_an386")
     set(BOARD_DIR "qemu/mps2-an386")
     set(ARCH_DIR  "arm/cortex-m/cm4")
     set(QEMU_MACH "mps2-an386")
+elseif(BOARD STREQUAL "magie_s31_v2")
+    set(BOARD_DIR "espressif/magie-s31-v2")
+    set(ARCH_DIR  "riscv/rv32imac")
 else()
     message(FATAL_ERROR "Unsupported BOARD: ${BOARD}! Please check boards/ directory.")
 endif()
@@ -209,7 +212,7 @@ if(CONFIG_QUICKJS_ENGINE)
 endif()
 
 # Optional 3rdparty NimBLE port for targets with BLE
-if(CONFIG_BLE_ENABLED OR (NOT BOARD STREQUAL "lm3s6965-qb" AND NOT BOARD STREQUAL "qemu_aarch64_virt" AND NOT BOARD STREQUAL "nucleo_l031k6"))
+if(CONFIG_BLE_ENABLED OR (NOT BOARD STREQUAL "lm3s6965-qb" AND NOT BOARD STREQUAL "qemu_aarch64_virt" AND NOT BOARD STREQUAL "nucleo_l031k6" AND NOT BOARD STREQUAL "magie_s31_v2"))
     add_subdirectory(3rdparty/nimble_port)
 endif()
 
@@ -243,7 +246,7 @@ if(BOARD_LINK_LIBRARIES)
     target_link_libraries(auroraOS.elf PRIVATE ${BOARD_LINK_LIBRARIES})
 endif()
 
-if(CONFIG_BLE_ENABLED OR (NOT BOARD STREQUAL "lm3s6965-qb" AND NOT BOARD STREQUAL "qemu_aarch64_virt" AND NOT BOARD STREQUAL "nucleo_l031k6"))
+if(CONFIG_BLE_ENABLED OR (NOT BOARD STREQUAL "lm3s6965-qb" AND NOT BOARD STREQUAL "qemu_aarch64_virt" AND NOT BOARD STREQUAL "nucleo_l031k6" AND NOT BOARD STREQUAL "magie_s31_v2"))
     target_link_libraries(auroraOS.elf PRIVATE nimble_host)
 endif()
 
