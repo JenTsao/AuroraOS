@@ -68,7 +68,7 @@ SECTIONS
         . = ALIGN(8);
         _ebss = .;
         __bss_end__ = _ebss;
-    } > RAM
+    } > RAM AT> RAM
 
     . = ALIGN(4);
     end = .;

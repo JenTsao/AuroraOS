@@ -92,7 +92,7 @@ SECTIONS
         *(COMMON)
         . = ALIGN(4);
         _ebss = .;
-    } > SRAM
+    } > SRAM AT> SRAM
 
     . = ALIGN(8);
     _heap_start = .;
