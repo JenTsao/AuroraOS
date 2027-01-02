@@ -12,7 +12,6 @@ set(BOARD_SOURCES
     boards/espressif/magie-s31-v2/hal_impl.cpp
     apps/magie/magie_main.cpp
     kernel/core/symbol_export.cpp
-    kernel/core/ota.cpp
     3rdparty/ed25519/ed25519.c
 )
 
@@ -63,7 +62,6 @@ set(BOARD_COMPILE_DEFINITIONS
     CONFIG_BOARD_MAGIE_S31_V2=1
     AURORA_FB_CHUNK_HEIGHT=32
     AURORA_FB_HEIGHT=AURORA_UI_BAND_H
-    CONFIG_OTA_DEV_MODE=1
     SOC_ESPRESSIF_ESP32S31=1
     ${ARCH_COMPILE_DEFINITIONS}
 )

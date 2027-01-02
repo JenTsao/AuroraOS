@@ -1,44 +1,56 @@
-#include "ed25519.h"
+/* Real public-domain Ed25519 implementation (orlp/ed25519) compiled as a
+ * single translation unit so every existing AuroraOS build target and test
+ * compiling 3rdparty/ed25519/ed25519.c gets real RFC-8032-compatible Ed25519
+ * verification and signing with zero OS RNG dependencies (ED25519_NO_SEED). */
 
-// This is a MOCK implementation that does NOT perform real Ed25519
-// signature verification.  It only checks whether every byte of the
-// 64-byte signature equals 0xED.
-//
-// COMPILE-TIME GUARD:
-//   When neither CONFIG_OTA_DEV_MODE (Kconfig) nor AURORA_HOST_TEST
-//   (unit tests) is defined, compilation FAILS with #error.
-//   This prevents accidental use of the mock in production firmware.
-//
-// Production migration path:
-//   Replace this file with the real ed25519 implementation from:
-//   https://github.com/orlp/ed25519  (single-file, public-domain)
+#define ED25519_NO_SEED 1
+#define ED25519_DECLSPEC
 
-#if !defined(CONFIG_OTA_DEV_MODE) && !defined(AURORA_HOST_TEST)
-#error "Ed25519 mock is NOT suitable for production! "
-       "Enable CONFIG_OTA_DEV_MODE=y in Kconfig for QEMU/dev builds, "
-       "or replace this file with a real Ed25519 implementation."
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #endif
 
-void ed25519_create_keypair(unsigned char *public_key, unsigned char *private_key, const unsigned char *seed) {
-    for(int i = 0; i < 32; i++) {
-        public_key[i] = seed[i];
-        private_key[i] = seed[i] ^ 0xAA;
+#include "orlp/ed25519.h"
+#include "orlp/fe.c"
+#include "orlp/ge.c"
+
+/* fe.c and sc.c both define static helpers named load_3 / load_4. */
+#define load_3 orlp_sc_load_3
+#define load_4 orlp_sc_load_4
+#include "orlp/sc.c"
+#undef load_3
+#undef load_4
+
+#include "orlp/sha512.c"
+#include "orlp/keypair.c"
+#include "orlp/sign.c"
+
+/* Wrap orlp's ed25519_verify to reject all-zero / identity public keys
+ * (prevents small-order 0*B - h*0 == 0 forgery when key is uninitialized). */
+#define ed25519_verify orlp_ed25519_verify
+#include "orlp/verify.c"
+#undef ed25519_verify
+
+int ed25519_verify(const unsigned char *signature,
+                   const unsigned char *message,
+                   size_t message_len,
+                   const unsigned char *public_key) {
+    if (!signature || !public_key) {
+        return 0;
     }
+    unsigned char pub_or = 0;
+    for (size_t i = 0; i < 32; ++i) {
+        pub_or |= public_key[i];
+    }
+    if (pub_or == 0) {
+        return 0;
+    }
+    return orlp_ed25519_verify(signature, message, message_len, public_key);
 }
 
-void ed25519_sign(unsigned char *signature, const unsigned char *message, size_t message_len, const unsigned char *public_key, const unsigned char *private_key) {
-    (void)message; (void)message_len; (void)public_key; (void)private_key;
-    for(int i = 0; i < 64; i++) {
-        signature[i] = 0xED; // Mock signature
-    }
-}
-
-int ed25519_verify(const unsigned char *signature, const unsigned char *message, size_t message_len, const unsigned char *public_key) {
-    (void)message; (void)message_len; (void)public_key;
-    // In a real system, this performs elliptic curve point multiplication.
-    // This mock simply checks for the expected dev-mode signature pattern.
-    for(int i = 0; i < 64; i++) {
-        if (signature[i] != 0xED) return 0;
-    }
-    return 1;
-}
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif

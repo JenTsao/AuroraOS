@@ -60,7 +60,7 @@ foreach(_var IN LISTS _aurora_cache_vars)
 endforeach()
 
 # Defense-in-depth: production hardware targets MUST NOT use mock OTA crypto.
-if(CONFIG_OTA_DEV_MODE AND NOT (BOARD STREQUAL "lm3s6965-qb" OR BOARD STREQUAL "qemu_rv32_virt" OR BOARD STREQUAL "qemu_aarch64_virt" OR BOARD STREQUAL "miband8" OR BOARD STREQUAL "nucleo_l031k6" OR BOARD STREQUAL "qemu_mps2_an500" OR BOARD STREQUAL "magie_s31_v2"))
+if(CONFIG_OTA_DEV_MODE AND NOT (BOARD STREQUAL "lm3s6965-qb" OR BOARD STREQUAL "qemu_rv32_virt" OR BOARD STREQUAL "qemu_aarch64_virt" OR BOARD STREQUAL "miband8" OR BOARD STREQUAL "nucleo_l031k6" OR BOARD STREQUAL "qemu_mps2_an500"))
     message(FATAL_ERROR
         "CONFIG_OTA_DEV_MODE=y is enabled, but target board '${BOARD}' DOES NOT "
         "appear to be a QEMU virtual board or whitelisted development target.\n"

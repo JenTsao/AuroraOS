@@ -14,6 +14,7 @@
 #include "frame_scheduler_v2.hpp"
 #include "magie_acc_proto.hpp"
 #include "magie_app_bridge.hpp"
+#include "magie_app_launcher.hpp"
 #include "magie_asset_player.hpp"
 #include "magie_haptic.hpp"
 #include "magie_input_router.hpp"
@@ -115,6 +116,42 @@ inline security::MagieOtaSecurity& ota_security() noexcept {
     return ota;
 }
 
+inline miniapp::MagieMiniAppLauncher& miniapp_launcher() noexcept {
+    static miniapp::MagieMiniAppLauncher launcher;
+    return launcher;
+}
+
+inline void register_builtin_rle565_assets() noexcept {
+    // Compact 16x16 RLE565 built-in pendant assets (static IMG + 2-frame GIF)
+    static constexpr uint8_t kStaticBadgeRle[] = {
+        32, 0xFF, 0x07, // 2 rows cyan
+        96, 0x1F, 0xF8, // 6 rows magenta
+        96, 0xE8, 0x07, // 6 rows mint
+        32, 0xFF, 0x07, // 2 rows cyan
+    };
+    static constexpr uint8_t kGifFrameARle[] = {
+        64,  0x20, 0xFD, // 4 rows amber
+        128, 0xFF, 0x07, // 8 rows cyan
+        64,  0x20, 0xFD, // 4 rows amber
+    };
+    static constexpr uint8_t kGifFrameBRle[] = {
+        64,  0x1F, 0xF8, // 4 rows magenta
+        128, 0xE8, 0x07, // 8 rows mint
+        64,  0x1F, 0xF8, // 4 rows magenta
+    };
+    static constexpr media::MagieFrameDesc kStaticFrames[1] = {
+        {16u, 16u, 0u, true, kStaticBadgeRle, sizeof(kStaticBadgeRle)},
+    };
+    static constexpr media::MagieFrameDesc kGifFrames[2] = {
+        {16u, 16u, 300u, true, kGifFrameARle, sizeof(kGifFrameARle)},
+        {16u, 16u, 300u, true, kGifFrameBRle, sizeof(kGifFrameBRle)},
+    };
+
+    asset_manager().reset();
+    asset_manager().register_asset({"aurora_badge", media::MagieAssetKind::kImage, kStaticFrames, 1u});
+    asset_manager().register_asset({"aurora_pulse", media::MagieAssetKind::kGif, kGifFrames, 2u});
+}
+
 inline void print_u32(uint32_t val) {
     char buf[12];
     int i = 0;
@@ -180,11 +217,12 @@ inline void probe_board_peripherals() {
                              : "[magie] Audio ES8311+NS4150B: deferred (I2C stub/NACK)\n");
 
     haptic_service().init(gpio, PIN_HAPTIC);
-    asset_manager().reset();
+    register_builtin_rle565_assets();
     acc_session().reset();
     sync_service().bind(&rtc_driver(), &asset_manager());
     ota_security().reset();
     ota_security().begin_pending_verify();
+    miniapp_launcher().reset();
 }
 
 // =============================================================================
@@ -291,6 +329,7 @@ inline void handle_shell_command(const char* cmd) {
                   "  acc           - Show H2 pogo accessory session state\n"
                   "  sec           - Show eFuse secure storage & OTA rollback status\n"
                   "  ota confirm   - Confirm current image valid (clear PENDING_VERIFY)\n"
+                  "  run <path>    - Launch Lua mini-app from VFS (/storage/*.lua)\n"
                   "  free          - Show KernelHeap usage\n"
                   "  ps            - Show scheduler task counters\n");
         return;
@@ -347,6 +386,20 @@ inline void handle_shell_command(const char* cmd) {
 
     if (strcmp(cmd, "ota confirm") == 0) {
         uart_puts(ota_security().confirm_app_valid() ? "OTA image confirmed VALID\n" : "OTA rollback required\n");
+        return;
+    }
+
+    if (strncmp(cmd, "run ", 4) == 0 && cmd[4] != '\0') {
+        const auto res = miniapp_launcher().launch_path(&cmd[4]);
+        if (res == miniapp::LaunchResult::kOk) {
+            uart_puts("Lua mini-app completed\n");
+        } else if (res == miniapp::LaunchResult::kNotFound) {
+            uart_puts("Script not found\n");
+        } else {
+            uart_puts("Lua error: ");
+            uart_puts(miniapp_launcher().last_error());
+            uart_puts("\n");
+        }
         return;
     }
 
@@ -486,8 +539,10 @@ extern "C" void magie_kernel_main(void) {
     auroraos::magie::power::MagiePowerController::instance().init(&auroraos::magie::display_driver(),
                                                                   &auroraos::magie::imu_driver());
     auroraos::magie::input::MagieInputRouter::instance().reset();
+    auroraos::magie::input::MagieInputRouter::instance().bind_launcher(&auroraos::magie::miniapp_launcher());
     auroraos::magie::ui::MagieUiApp::instance().init(&auroraos::magie::display_driver(), auroraos::hal::get_gpio_hal(),
                                                      PIN_LCD_TE);
+    auroraos::magie::ui::MagieUiApp::instance().ornament_screen().set_asset_manager(&auroraos::magie::asset_manager());
     auroraos::magie::miniapp::MagieMiniAppHost::instance().bind(
         &auroraos::magie::ui::MagieUiApp::instance(), &auroraos::magie::power::MagiePowerController::instance(),
         &auroraos::magie::asset_manager(), &auroraos::magie::audio_driver(), &auroraos::magie::haptic_service(),

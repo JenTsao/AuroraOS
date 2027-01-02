@@ -24,6 +24,7 @@
 
 #include "../../../drivers/input/cst820_driver.hpp"
 #include "../../../drivers/input/gesture_recognizer.hpp"
+#include "../miniapp/magie_app_launcher.hpp"
 #include "../power/magie_power_controller.hpp"
 #include "../ui/magie_ui_app.hpp"
 #include "magie_button.hpp"
@@ -47,6 +48,10 @@ public:
         last_x_ = 0u;
         last_y_ = 0u;
         last_gesture_ = GestureType::NONE;
+    }
+
+    void bind_launcher(miniapp::MagieMiniAppLauncher* launcher) noexcept {
+        launcher_ = launcher;
     }
 
     GestureType last_gesture() const noexcept {
@@ -110,7 +115,7 @@ public:
 
         const GestureEvent ev = recognizer_.feed_touch_point(pt, now_ms);
         last_gesture_ = ev.type;
-        dispatch_gesture(ev, ui, pwr);
+        dispatch_gesture(ev, ui, pwr, launcher_);
         return ev;
     }
 
@@ -130,7 +135,8 @@ public:
 private:
     static void dispatch_gesture(const GestureEvent& ev,
                                  ui::MagieUiApp& ui,
-                                 power::MagiePowerController& pwr) noexcept {
+                                 power::MagiePowerController& pwr,
+                                 miniapp::MagieMiniAppLauncher* launcher) noexcept {
         switch (ev.type) {
         case GestureType::SWIPE_LEFT:
             ui.next_page();
@@ -153,7 +159,9 @@ private:
                                                                          static_cast<int16_t>(ev.y));
                 if (tile >= 0 && tile < static_cast<int8_t>(ui::MagiePage::kCount)) {
                     ui.app_hub_screen().select_tile(static_cast<uint8_t>(tile));
-                    ui.switch_page(static_cast<ui::MagiePage>(tile));
+                    if (!launcher || launcher->launch_tile(static_cast<uint8_t>(tile)) == miniapp::LaunchResult::kNotFound) {
+                        ui.switch_page(static_cast<ui::MagiePage>(tile));
+                    }
                 }
             } else if (ui.current_page() == ui::MagiePage::kPowerSettings) {
                 const uint8_t next_b = ui.power_screen().step_brightness();
@@ -206,6 +214,7 @@ private:
 
     GestureRecognizer recognizer_{};
     MagieButtonController buttons_{};
+    miniapp::MagieMiniAppLauncher* launcher_ = nullptr;
     bool was_pressed_ = false;
     bool suppress_until_release_ = false;
     uint16_t last_x_ = 0u;

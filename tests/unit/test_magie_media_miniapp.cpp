@@ -6,9 +6,11 @@
 #include <utility>
 #include <vector>
 
+#include "apps/magie/input/magie_input_router.hpp"
 #include "apps/magie/media/magie_asset_player.hpp"
 #include "apps/magie/media/magie_haptic.hpp"
 #include "apps/magie/miniapp/magie_app_bridge.hpp"
+#include "apps/magie/miniapp/magie_app_launcher.hpp"
 #include "drivers/audio/es8311_driver.hpp"
 
 namespace {
@@ -328,6 +330,79 @@ TEST(MagieMediaMiniAppTest, LuaMiniAppBridgeDrivesMagieHardware) {
     EXPECT_TRUE(haptic.is_active());
 
     lua_close(L);
+}
+
+TEST(MagieMediaMiniAppTest, AppHubTapLaunchesStorageLuaAndEnforcesBudget) {
+    using namespace auroraos::magie;
+    MockAudioBus bus;
+    MockAudioGpioHal gpio(bus);
+    MockMiniAppSpiHal spi;
+
+    auroraos::display::Co5300Driver lcd;
+    lcd.configure(&spi, &gpio, 11u, 15u);
+    ASSERT_TRUE(lcd.init(0xC0));
+
+    media::MagieHapticService haptic;
+    haptic.init(&gpio, 45u);
+    media::MagieAssetManager assets;
+    assets.reset();
+
+    auto& app = ui::MagieUiApp::instance();
+    ASSERT_TRUE(app.init(&lcd, &gpio, 8u));
+    auto& pwr = power::MagiePowerController::instance();
+    pwr.init(&lcd, nullptr, 0xC0);
+
+    miniapp::MagieMiniAppHost::instance().bind(&app, &pwr, &assets, nullptr, &haptic, nullptr, nullptr, nullptr);
+
+    // Inject mock /storage/*.lua files
+    auto mock_loader = [](const char* path, char* out, size_t max_b, void*) -> size_t {
+        if (std::strcmp(path, "/storage/imu_demo.lua") == 0) {
+            const char* src = "magie.haptic(1); magie.set_brightness(200)";
+            const size_t n = std::strlen(src);
+            if (n < max_b) {
+                std::memcpy(out, src, n);
+                return n;
+            }
+        }
+        return 0u;
+    };
+
+    miniapp::MagieMiniAppLauncher launcher;
+    launcher.reset();
+    launcher.set_script_loader(mock_loader, nullptr);
+
+    auto& router = input::MagieInputRouter::instance();
+    router.reset();
+    router.bind_launcher(&launcher);
+
+    // Switch to AppHub and tap tile 2 (bottom-left: /storage/imu_demo.lua)
+    app.switch_page(ui::MagiePage::kAppHub);
+    using L = ui::MagieLayout;
+    const uint16_t tx = static_cast<uint16_t>(L::kSafeLeft + 10);
+    const uint16_t ty = static_cast<uint16_t>(L::kSafeBottom - 10);
+
+    auroraos::input::Cst820Point pt{};
+    pt.pressed = true;
+    pt.finger_count = 1;
+    pt.x = tx;
+    pt.y = ty;
+    router.feed_touch(pt, 100, app, pwr);
+    pt.pressed = false;
+    pt.finger_count = 0;
+    router.feed_touch(pt, 140, app, pwr);
+
+    EXPECT_EQ(launcher.last_result(), miniapp::LaunchResult::kOk);
+    EXPECT_EQ(launcher.launch_count(), 1u);
+    EXPECT_TRUE(haptic.is_active());
+    EXPECT_EQ(lcd.brightness(), 200u);
+
+    // Infinite loop script must be stopped cleanly by instruction-budget hook
+    launcher.set_instruction_budget(4096u);
+    const char* inf_loop = "while true do end";
+    EXPECT_EQ(launcher.run_script_buffer("inf.lua", inf_loop, std::strlen(inf_loop)),
+              miniapp::LaunchResult::kBudgetExceeded);
+
+    router.bind_launcher(nullptr);
 }
 
 } // namespace

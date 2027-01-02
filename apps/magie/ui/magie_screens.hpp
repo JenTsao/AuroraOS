@@ -21,6 +21,7 @@
 #include "../../../drivers/power/axp2101_driver.hpp"
 #include "../../../ui/font5x7_data.hpp"
 #include "../../../ui/screen.hpp"
+#include "../media/magie_asset_player.hpp"
 #include "round_layout.hpp"
 
 namespace auroraos {
@@ -163,6 +164,44 @@ public:
         }
     }
 
+    void set_asset_manager(const media::MagieAssetManager* mgr) noexcept {
+        asset_manager_ = mgr;
+        invalidate();
+    }
+
+    static bool draw_rle565_frame(UI::UIRenderer& renderer, const media::MagieFrameDesc& frame) noexcept {
+        if (!frame.data || frame.data_len == 0u || (frame.data_len % 3u) != 0u || frame.width == 0u ||
+            frame.height == 0u || !frame.rle_encoded) {
+            return false;
+        }
+        const int16_t ox = static_cast<int16_t>(MagieLayout::kCenterX - static_cast<int16_t>(frame.width / 2u));
+        const int16_t oy = static_cast<int16_t>(MagieLayout::kCenterY - static_cast<int16_t>(frame.height / 2u));
+        uint16_t x = 0u;
+        uint16_t y = 0u;
+
+        for (size_t i = 0u; i < frame.data_len && y < frame.height; i += 3u) {
+            uint16_t rem = frame.data[i];
+            if (rem == 0u) {
+                return false;
+            }
+            const ColorRGB565 px =
+                static_cast<ColorRGB565>(frame.data[i + 1u] | (static_cast<uint16_t>(frame.data[i + 2u]) << 8));
+            while (rem > 0u && y < frame.height) {
+                const uint16_t row_left = static_cast<uint16_t>(frame.width - x);
+                const uint16_t span = (rem < row_left) ? rem : row_left;
+                renderer.fill_rect(static_cast<int16_t>(ox + static_cast<int16_t>(x)),
+                                   static_cast<int16_t>(oy + static_cast<int16_t>(y)), span, 1u, px);
+                x = static_cast<uint16_t>(x + span);
+                rem = static_cast<uint16_t>(rem - span);
+                if (x >= frame.width) {
+                    x = 0u;
+                    ++y;
+                }
+            }
+        }
+        return true;
+    }
+
     void draw(UI::UIRenderer& renderer) override {
         renderer.fill_rect(x_, y_, width_, height_, color::kBlack);
 
@@ -176,19 +215,32 @@ public:
         const int16_t cx = MagieLayout::kCenterX;
         const int16_t cy = MagieLayout::kCenterY;
         const uint16_t outer_r = (MagieLayout::kRadius > 10u) ? static_cast<uint16_t>(MagieLayout::kRadius - 10u) : 10u;
-        const uint16_t pulse = static_cast<uint16_t>((anim_phase_ < 16u) ? anim_phase_ : (31u - anim_phase_));
-        const uint16_t orb_r = static_cast<uint16_t>((outer_r / 2u) + (pulse / 2u));
 
         renderer.draw_circle(cx, cy, outer_r, accent);
-        renderer.fill_circle(cx, cy, orb_r, color::kSurface);
-        renderer.draw_circle(cx, cy, orb_r, accent);
 
-        const uint8_t title_scale = (MagieLayout::kDiameter >= 320u) ? 3u : 2u;
-        detail::draw_centered_text(renderer, static_cast<int16_t>(cy - 20), "MAGIE", title_scale, color::kWhite,
-                                   color::kSurface);
+        bool drew_asset = false;
+        const media::MagieAssetKind effective_mode =
+            asset_manager_ ? asset_manager_->mode()
+                           : ((mode_ == Mode::kGif) ? media::MagieAssetKind::kGif : media::MagieAssetKind::kImage);
+        if (asset_manager_) {
+            const media::MagieFrameDesc* frame = asset_manager_->current_frame();
+            if (frame) {
+                drew_asset = draw_rle565_frame(renderer, *frame);
+            }
+        }
 
-        const char* badge = (mode_ == Mode::kImage) ? "MODE: IMG" : "MODE: GIF";
-        detail::draw_centered_text(renderer, static_cast<int16_t>(cy + 16), badge, 2u, accent, color::kSurface);
+        if (!drew_asset) {
+            const uint16_t pulse = static_cast<uint16_t>((anim_phase_ < 16u) ? anim_phase_ : (31u - anim_phase_));
+            const uint16_t orb_r = static_cast<uint16_t>((outer_r / 2u) + (pulse / 2u));
+            renderer.fill_circle(cx, cy, orb_r, color::kSurface);
+            renderer.draw_circle(cx, cy, orb_r, accent);
+            const uint8_t title_scale = (MagieLayout::kDiameter >= 320u) ? 3u : 2u;
+            detail::draw_centered_text(renderer, static_cast<int16_t>(cy - 20), "MAGIE", title_scale, color::kWhite,
+                                       color::kSurface);
+        }
+
+        const char* badge = (effective_mode == media::MagieAssetKind::kImage) ? "MODE: IMG" : "MODE: GIF";
+        detail::draw_centered_text(renderer, static_cast<int16_t>(cy + outer_r - 52), badge, 2u, accent, color::kBlack);
 
         detail::draw_page_dots(renderer, 0u, 4u);
     }
@@ -197,6 +249,7 @@ private:
     Mode mode_ = Mode::kImage;
     uint8_t preset_ = 0u;
     uint8_t anim_phase_ = 0u;
+    const media::MagieAssetManager* asset_manager_ = nullptr;
 };
 
 // =============================================================================

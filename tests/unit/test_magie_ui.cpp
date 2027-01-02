@@ -178,4 +178,29 @@ TEST(MagieUiTest, AppHubTileHitTestInsideSafeSquare) {
               3);
 }
 
+TEST(MagieUiTest, OrnamentScreenStreamRendersRle565Asset) {
+    using namespace auroraos::magie::media;
+    // 4x4 bright cyan (0x07FF) RLE565 asset
+    static constexpr uint8_t kCyanRle[] = {16, 0xFF, 0x07};
+    static constexpr MagieFrameDesc kFrames[1] = {{4, 4, 0, true, kCyanRle, sizeof(kCyanRle)}};
+
+    MagieAssetManager mgr;
+    mgr.reset();
+    ASSERT_TRUE(mgr.register_asset({"cyan_box", MagieAssetKind::kImage, kFrames, 1}));
+
+    MockUiSpiHal spi;
+    MockUiGpioHal gpio;
+    auroraos::display::Co5300Driver lcd;
+    lcd.configure(&spi, &gpio, 11, 15);
+    ASSERT_TRUE(lcd.init(0xC0));
+
+    auto& app = auroraos::magie::ui::MagieUiApp::instance();
+    ASSERT_TRUE(app.init(&lcd, &gpio, 8));
+    app.ornament_screen().set_asset_manager(&mgr);
+    spi.pixel_bytes = 0;
+    app.on_frame_render();
+    EXPECT_GT(spi.pixel_bytes, 0u);
+    app.ornament_screen().set_asset_manager(nullptr);
+}
+
 } // namespace

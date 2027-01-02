@@ -335,7 +335,7 @@ menu "Applications and runtimes"
 
 config LUA_VM
     bool "Lua 5.4.6 Virtual Machine"
-    default y if BOARD_MIBAND8 || BOARD_QEMU_MPS2_AN385
+    default y if BOARD_MIBAND8 || BOARD_QEMU_MPS2_AN385 || BOARD_MAGIE_S31_V2
     default n
     help
       Enable the Lua scripting engine.

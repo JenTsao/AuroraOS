@@ -230,29 +230,17 @@ TEST(MagieCommsSecurityTest, RealEd25519OtaVerificationAndRollbackGate) {
     // Anti-rollback rejects older version
     EXPECT_FALSE(ota.verify_image(1u, firmware, sizeof(firmware), sig));
 
-    // Tampered signature fails default ed25519_verify
+    // Tampered signature fails real orlp/ed25519 verification
     unsigned char bad_sig[64];
     std::memcpy(bad_sig, sig, sizeof(sig));
     bad_sig[0] ^= 0x01u;
     EXPECT_FALSE(ota.verify_image(2u, firmware, sizeof(firmware), bad_sig));
 
-    // Verify payload + pubkey pass-through with a payload-binding verifier
-    // (catches 1-bit payload tampering when real orlp/ed25519 is linked)
-    auto strict_crc_verifier = [](const uint8_t s[64], const uint8_t* msg, size_t len, const uint8_t pk[32]) -> bool {
-        const uint16_t crc = auroraos::magie::proto::crc16_ccitt_false(msg, len);
-        return s[0] == static_cast<uint8_t>(crc & 0xFFu) && s[1] == static_cast<uint8_t>(crc >> 8) && pk[0] == 1u;
-    };
-    ota.set_verifier(strict_crc_verifier);
-    const uint16_t fw_crc = auroraos::magie::proto::crc16_ccitt_false(firmware, sizeof(firmware));
-    uint8_t bound_sig[64]{};
-    bound_sig[0] = static_cast<uint8_t>(fw_crc & 0xFFu);
-    bound_sig[1] = static_cast<uint8_t>(fw_crc >> 8);
-    EXPECT_TRUE(ota.verify_image(2u, firmware, sizeof(firmware), bound_sig));
-
+    // Tampered 1-bit payload fails real orlp/ed25519 verification directly
     uint8_t tampered[sizeof(firmware)];
     std::memcpy(tampered, firmware, sizeof(firmware));
     tampered[0] ^= 0x01u;
-    EXPECT_FALSE(ota.verify_image(2u, tampered, sizeof(tampered), bound_sig));
+    EXPECT_FALSE(ota.verify_image(2u, tampered, sizeof(tampered), sig));
 
     // Rollback confirmation gate: PENDING_VERIFY -> confirm -> VALID
     ota.begin_pending_verify(5000u);
