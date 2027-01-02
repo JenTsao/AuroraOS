@@ -35,12 +35,25 @@
 #define BOARD_WDT_HAS_SOFT 1
 
 // -----------------------------------------------------------------------------
-// 2. Memory & Storage (W25Q128JVSIQ 16 MiB QIO Flash @ 80 MHz)
+// 2. Memory & Storage (W25Q128JVSIQ 16 MiB QIO Flash @ 80 MHz + Octal PSRAM)
+//    Partition offsets match boards/espressif/magie-s31-v2/partitions_16mb.csv
+//    and official No-Chicken/Magie partitions_16mb_s31.csv.
 // -----------------------------------------------------------------------------
 #define BOARD_SRAM_BASE 0x40800000UL
 #define BOARD_SRAM_SIZE (512UL * 1024UL)
 #define BOARD_FLASH_XIP_BASE 0x42000000UL
 #define BOARD_FLASH_TOTAL_SIZE (16UL * 1024UL * 1024UL)
+#define BOARD_PSRAM_BASE 0x48000000UL
+#define BOARD_PSRAM_SIZE (8UL * 1024UL * 1024UL)
+
+#define BOARD_OTA0_OFFSET 0x00010000UL
+#define BOARD_OTA0_SIZE 0x00380000UL
+#define BOARD_OTA1_OFFSET 0x00390000UL
+#define BOARD_OTA1_SIZE 0x00380000UL
+#define BOARD_STORAGE_OFFSET 0x00710000UL
+#define BOARD_STORAGE_SIZE 0x004E0000UL
+#define BOARD_APP_PACKAGES_OFFSET 0x00C10000UL
+#define BOARD_APP_PACKAGES_SIZE 0x003E0000UL
 
 // -----------------------------------------------------------------------------
 // 3. Display: CO5300 466x466 Round AMOLED (16-bit RGB565, QSPI SPI2_HOST)

@@ -1,0 +1,326 @@
+#ifndef AURORA_MAGIE_KERNEL_HPP
+#define AURORA_MAGIE_KERNEL_HPP
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "arch_api.hpp"
+#include "axp2101_driver.hpp"
+#include "board.h"
+#include "co5300_driver.hpp"
+#include "cst820_driver.hpp"
+#include "frame_scheduler_v2.hpp"
+#include "memory.hpp"
+#include "pcf8563_driver.hpp"
+#include "qmi8658_driver.hpp"
+#include "syscall_dispatcher.hpp"
+#include "task.hpp"
+#include "uart.h"
+
+extern "C" uint32_t _psram_start;
+extern "C" uint32_t _psram_end;
+
+namespace auroraos {
+namespace magie {
+
+struct MagieSystemState {
+    bool pmic_ready = false;
+    bool rtc_ready = false;
+    bool imu_ready = false;
+    bool touch_ready = false;
+    bool display_ready = false;
+    bool storage_mounted = false;
+
+    uint32_t ui_frames = 0;
+    uint32_t daemon_ticks = 0;
+    power::Axp2101Status pmic_status{};
+    uint16_t vbat_mv = 0;
+    uint8_t battery_pct = 0;
+    sensor::Qmi8658Sample imu_sample{};
+    input::Cst820Point last_touch{};
+    bool user_button_pressed = false;
+    bool power_button_pressed = false;
+};
+
+inline MagieSystemState& system_state() noexcept {
+    static MagieSystemState state;
+    return state;
+}
+
+inline power::Axp2101Driver& pmic_driver() noexcept {
+    static power::Axp2101Driver drv;
+    return drv;
+}
+
+inline rtc::Pcf8563Driver& rtc_driver() noexcept {
+    static rtc::Pcf8563Driver drv;
+    return drv;
+}
+
+inline sensor::Qmi8658Driver& imu_driver() noexcept {
+    static sensor::Qmi8658Driver drv;
+    return drv;
+}
+
+inline input::Cst820Driver& touch_driver() noexcept {
+    static input::Cst820Driver drv;
+    return drv;
+}
+
+inline display::Co5300Driver& display_driver() noexcept {
+    static display::Co5300Driver drv;
+    return drv;
+}
+
+inline void print_u32(uint32_t val) {
+    char buf[12];
+    int i = 0;
+    if (val == 0u) {
+        uart_putc('0');
+        return;
+    }
+    while (val > 0u && i < 11) {
+        buf[i++] = static_cast<char>('0' + (val % 10u));
+        val /= 10u;
+    }
+    while (i > 0) {
+        uart_putc(buf[--i]);
+    }
+}
+
+inline void print_hex32(uint32_t val) {
+    uart_puts("0x");
+    for (int shift = 28; shift >= 0; shift -= 4) {
+        const uint32_t nib = (val >> shift) & 0xFu;
+        uart_putc(static_cast<char>(nib < 10u ? ('0' + nib) : ('A' + (nib - 10u))));
+    }
+}
+
+inline void probe_board_peripherals() {
+    MagieSystemState& st = system_state();
+    hal::IGpioHal* gpio = hal::get_gpio_hal();
+    hal::II2cHal* i2c = hal::get_i2c_hal(BOARD_I2C_BUS);
+    hal::ISpiHal* spi = hal::get_spi_hal(BOARD_LCD_SPI_BUS);
+
+    pmic_driver().configure(i2c, I2C_ADDR_PMIC);
+    st.pmic_ready = pmic_driver().init();
+    uart_puts(st.pmic_ready ? "[magie] PMIC AXP2101/TG28-ESP: OK\n"
+                            : "[magie] PMIC AXP2101/TG28-ESP: deferred (I2C stub/NACK)\n");
+
+    rtc_driver().configure(i2c, I2C_ADDR_RTC);
+    st.rtc_ready = (rtc_driver().init() == rtc::RtcError::kOk);
+    uart_puts(st.rtc_ready ? "[magie] RTC PCF8563: OK\n"
+                           : "[magie] RTC PCF8563: deferred (I2C stub/NACK)\n");
+
+    imu_driver().configure(i2c, I2C_ADDR_IMU, BOARD_IMU_XY_SIGN);
+    st.imu_ready = imu_driver().init();
+    uart_puts(st.imu_ready ? "[magie] IMU QMI8658A: OK\n"
+                           : "[magie] IMU QMI8658A: deferred (I2C stub/NACK)\n");
+
+    touch_driver().configure(i2c, gpio, PIN_TOUCH_RST, I2C_ADDR_TOUCH, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+    touch_driver().reset();
+    uint8_t touch_id = 0;
+    st.touch_ready = touch_driver().read_chip_id(touch_id);
+    uart_puts(st.touch_ready ? "[magie] Touch CST820: OK\n"
+                             : "[magie] Touch CST820: deferred (I2C stub/NACK)\n");
+
+    display_driver().configure(spi, gpio, PIN_LCD_CS, PIN_LCD_RST);
+    st.display_ready = display_driver().init();
+    if (st.display_ready) {
+        display_driver().set_window(0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
+        uart_puts("[magie] Display CO5300 466x466 QSPI: initialized\n");
+    }
+}
+
+// =============================================================================
+// 1. UI Render Task (Priority: Realtime)
+// =============================================================================
+inline void magie_ui_task() {
+    MagieSystemState& st = system_state();
+    for (;;) {
+        if (st.display_ready) {
+            ++st.ui_frames;
+        }
+        FrameSchedulerV2::instance().wait_for_next_frame();
+    }
+}
+
+// =============================================================================
+// 2. Sensor / PMIC / Touch / Button Daemon Task (Priority: High, 50 Hz / 20 ms)
+// =============================================================================
+inline void magie_daemon_task() {
+    constexpr uint32_t kDaemonPeriodMs = 20u;
+    MagieSystemState& st = system_state();
+    hal::IGpioHal* gpio = hal::get_gpio_hal();
+
+    for (;;) {
+        ++st.daemon_ticks;
+
+        if (gpio) {
+            const bool user_lvl = gpio->read_pin(PIN_BUTTON_USER);
+            const bool pwr_lvl = gpio->read_pin(PIN_BUTTON_POWER);
+            st.user_button_pressed = (user_lvl == (BUTTON_USER_ACTIVE_LEVEL != 0));
+            st.power_button_pressed = (pwr_lvl == (BUTTON_POWER_ACTIVE_LEVEL != 0));
+        }
+
+        if (st.touch_ready) {
+            touch_driver().read_touch(st.last_touch);
+        }
+
+        if (st.imu_ready) {
+            imu_driver().read_sample(st.imu_sample);
+        }
+
+        // Poll PMIC at 1 Hz (every 50 ticks * 20 ms)
+        if (st.pmic_ready && (st.daemon_ticks % 50u) == 0u) {
+            pmic_driver().read_status(st.pmic_status);
+            pmic_driver().read_vbat_mv(st.vbat_mv);
+            pmic_driver().read_battery_percent(st.battery_pct);
+        }
+
+        Scheduler::instance().sleep_ms(kDaemonPeriodMs);
+    }
+}
+
+// =============================================================================
+// 3. UART0 Debug Shell Task (Priority: Normal)
+// =============================================================================
+inline void handle_shell_command(const char* cmd) {
+    const MagieSystemState& st = system_state();
+
+    if (strcmp(cmd, "help") == 0) {
+        uart_puts("Magie S31 V2 commands:\n"
+                  "  help    - Show commands\n"
+                  "  status  - Show PMIC/RTC/IMU/Touch/Display/Storage/PSRAM state\n"
+                  "  free    - Show KernelHeap usage\n"
+                  "  ps      - Show scheduler task counters\n");
+        return;
+    }
+
+    if (strcmp(cmd, "status") == 0) {
+        uart_puts("Board: magie_s31_v2 (ESP32-S31 RV32IMAC)\n");
+        uart_puts("  Storage(/storage): ");
+        uart_puts(st.storage_mounted ? "mounted\n" : "unmounted\n");
+        uart_puts("  PMIC: ");
+        uart_puts(st.pmic_ready ? "OK" : "NACK");
+        uart_puts("  RTC: ");
+        uart_puts(st.rtc_ready ? "OK" : "NACK");
+        uart_puts("  IMU: ");
+        uart_puts(st.imu_ready ? "OK" : "NACK");
+        uart_puts("  Touch: ");
+        uart_puts(st.touch_ready ? "OK" : "NACK");
+        uart_puts("  LCD: ");
+        uart_puts(st.display_ready ? "OK\n" : "NACK\n");
+        uart_puts("  PSRAM pool: ");
+        print_hex32(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&_psram_start)));
+        uart_puts(" .. ");
+        print_hex32(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&_psram_end)));
+        uart_puts("\n");
+        return;
+    }
+
+    if (strcmp(cmd, "free") == 0) {
+        const size_t total = KernelHeap::instance().get_total_memory();
+        const size_t free_mem = KernelHeap::instance().get_free_memory();
+        const size_t used = (total >= free_mem) ? (total - free_mem) : 0u;
+        uart_puts("Heap free=");
+        print_u32(static_cast<uint32_t>(free_mem));
+        uart_puts(" used=");
+        print_u32(static_cast<uint32_t>(used));
+        uart_puts(" total=");
+        print_u32(static_cast<uint32_t>(total));
+        uart_puts(" bytes\n");
+        return;
+    }
+
+    if (strcmp(cmd, "ps") == 0) {
+        uart_puts("ui_frames=");
+        print_u32(st.ui_frames);
+        uart_puts(" daemon_ticks=");
+        print_u32(st.daemon_ticks);
+        uart_puts(" active_ticks=");
+        print_u32(Scheduler::instance().get_active_ticks());
+        uart_puts("\n");
+        return;
+    }
+
+    if (cmd[0] != '\0') {
+        uart_puts("Unknown command. Type 'help'.\n");
+    }
+}
+
+inline void magie_shell_task() {
+    char line[64];
+    size_t pos = 0;
+
+    uart_puts("magie> ");
+    for (;;) {
+        char ch = 0;
+        if (uart_getc_nb(&ch)) {
+            if (ch == '\r' || ch == '\n') {
+                uart_puts("\n");
+                line[pos] = '\0';
+                handle_shell_command(line);
+                pos = 0;
+                uart_puts("magie> ");
+            } else if ((ch == '\b' || ch == 0x7F) && pos > 0) {
+                --pos;
+                uart_puts("\b \b");
+            } else if (ch >= 0x20 && ch < 0x7F && pos + 1 < sizeof(line)) {
+                line[pos++] = ch;
+                uart_putc(ch);
+            }
+        } else {
+            Scheduler::instance().sleep_ms(10u);
+        }
+    }
+}
+
+// =============================================================================
+// 4. System Idle Task (Priority: Idle)
+// =============================================================================
+inline void magie_idle_task() {
+    for (;;) {
+        board_enter_wfi();
+    }
+}
+
+} // namespace magie
+} // namespace auroraos
+
+extern "C" void magie_kernel_main(void) {
+    board_hardware_init();
+
+    if (KernelHeap::instance().get_heap_start() == 0) {
+        extern uint32_t _heap_start;
+        extern uint32_t _heap_end;
+        KernelHeap::instance().init(&_heap_start, &_heap_end);
+    }
+
+    auroraos::magie::probe_board_peripherals();
+
+    auroraos::kernel::SyscallDispatcher::init();
+    Scheduler& sched = Scheduler::instance();
+    sched.init();
+
+    static uint32_t ui_stack[1024];     // 4 KiB
+    static uint32_t daemon_stack[512];  // 2 KiB
+    static uint32_t shell_stack[512];   // 2 KiB
+    static uint32_t idle_stack[128];    // 512 B
+
+    TaskControlBlock* ui_tcb =
+        sched.create_task(auroraos::magie::magie_ui_task, ui_stack, sizeof(ui_stack), TaskPriority::Realtime);
+    if (ui_tcb) {
+        FrameSchedulerV2::instance().init(30, ui_tcb->scheduler.id);
+    }
+
+    sched.create_task(auroraos::magie::magie_daemon_task, daemon_stack, sizeof(daemon_stack), TaskPriority::High);
+    sched.create_task(auroraos::magie::magie_shell_task, shell_stack, sizeof(shell_stack), TaskPriority::Normal);
+    sched.create_task(auroraos::magie::magie_idle_task, idle_stack, sizeof(idle_stack), TaskPriority::Idle);
+
+    uart_puts("[magie] Scheduler starting (4 tasks: ui, daemon, shell, idle)\n");
+    sched.start();
+}
+
+#endif // AURORA_MAGIE_KERNEL_HPP

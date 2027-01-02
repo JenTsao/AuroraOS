@@ -37,6 +37,7 @@ set(BOARD_INCLUDE_DIRS
     ${CMAKE_SOURCE_DIR}/drivers/power
     ${CMAKE_SOURCE_DIR}/drivers/rtc
     ${CMAKE_SOURCE_DIR}/drivers/sensor
+    ${CMAKE_SOURCE_DIR}/drivers/storage
     ${CMAKE_SOURCE_DIR}/arch/${ARCH_DIR}
     ${CMAKE_SOURCE_DIR}/boards/${BOARD_DIR}
 )
@@ -51,6 +52,7 @@ set(BOARD_LINK_OPTIONS
 set(BOARD_LINK_LIBRARIES gcc)
 
 set(BOARD_COMPILE_DEFINITIONS
+    CONFIG_BOARD_MAGIE_S31_V2=1
     CONFIG_OTA_DEV_MODE=1
     DEBUG_BYPASS_SOFTBUS_KEY
     SOC_ESPRESSIF_ESP32S31=1
@@ -60,7 +62,9 @@ set(BOARD_COMPILE_DEFINITIONS
 function(board_post_build target)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${CMAKE_BINARY_DIR}/auroraOS.bin
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/pack_esp32s31_image.py app --elf $<TARGET_FILE:${target}> --out ${CMAKE_BINARY_DIR}/auroraOS.esp.bin
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/pack_esp32s31_image.py parttable --csv ${CMAKE_SOURCE_DIR}/boards/espressif/magie-s31-v2/partitions_16mb.csv --out ${CMAKE_BINARY_DIR}/partition-table.bin
         COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${target}>
-        COMMENT "Generating auroraOS.bin and printing size for magie_s31_v2..."
+        COMMENT "Generating auroraOS.bin, auroraOS.esp.bin, partition-table.bin and printing size for magie_s31_v2..."
     )
 endfunction()

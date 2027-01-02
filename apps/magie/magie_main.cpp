@@ -1,58 +1,18 @@
 #include <stdint.h>
 
 #include "board.h"
-#include "co5300_driver.hpp"
-#include "cst820_driver.hpp"
-#include "axp2101_driver.hpp"
-#include "pcf8563_driver.hpp"
-#include "qmi8658_driver.hpp"
+#include "device.hpp"
+#include "flash_device.hpp"
+#include "littlefs_vnode.hpp"
+#include "magie_kernel.hpp"
 #include "memory.hpp"
+#include "photon_cache.hpp"
+#include "ramfs.hpp"
 #include "uart.h"
 #include "vfs.hpp"
 
 extern "C" uint32_t _heap_start;
 extern "C" uint32_t _heap_end;
-
-namespace {
-
-auroraos::power::Axp2101Driver g_pmic;
-auroraos::rtc::Pcf8563Driver g_rtc;
-auroraos::sensor::Qmi8658Driver g_imu;
-auroraos::input::Cst820Driver g_touch;
-auroraos::display::Co5300Driver g_display;
-
-void probe_magie_peripherals() {
-    using namespace auroraos;
-    hal::IGpioHal* gpio = hal::get_gpio_hal();
-    hal::II2cHal* i2c = hal::get_i2c_hal(BOARD_I2C_BUS);
-    hal::ISpiHal* spi = hal::get_spi_hal(BOARD_LCD_SPI_BUS);
-
-    g_pmic.configure(i2c, I2C_ADDR_PMIC);
-    uart_puts(g_pmic.init() ? "[magie] PMIC AXP2101/TG28-ESP: OK\n"
-                            : "[magie] PMIC AXP2101/TG28-ESP: deferred (I2C stub/NACK)\n");
-
-    g_rtc.configure(i2c, I2C_ADDR_RTC);
-    uart_puts(g_rtc.init() == rtc::RtcError::kOk ? "[magie] RTC PCF8563: OK\n"
-                                                 : "[magie] RTC PCF8563: deferred (I2C stub/NACK)\n");
-
-    g_imu.configure(i2c, I2C_ADDR_IMU, BOARD_IMU_XY_SIGN);
-    uart_puts(g_imu.init() ? "[magie] IMU QMI8658A: OK\n"
-                           : "[magie] IMU QMI8658A: deferred (I2C stub/NACK)\n");
-
-    g_touch.configure(i2c, gpio, PIN_TOUCH_RST, I2C_ADDR_TOUCH, DISPLAY_WIDTH, DISPLAY_HEIGHT);
-    g_touch.reset();
-    uint8_t touch_id = 0;
-    uart_puts(g_touch.read_chip_id(touch_id) ? "[magie] Touch CST820: OK\n"
-                                             : "[magie] Touch CST820: deferred (I2C stub/NACK)\n");
-
-    g_display.configure(spi, gpio, PIN_LCD_CS, PIN_LCD_RST);
-    if (g_display.init()) {
-        g_display.set_window(0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
-        uart_puts("[magie] Display CO5300 466x466 QSPI: initialized\n");
-    }
-}
-
-} // namespace
 
 extern "C" int main(void);
 
@@ -61,16 +21,34 @@ extern "C" void kernel_main(void) {
 }
 
 extern "C" int main(void) {
+    // 1. Initialize Kernel Heap over internal SRAM [_heap_start, _heap_end)
     KernelHeap::instance().init(&_heap_start, &_heap_end);
-    uart_init();
-    board_hardware_init();
 
+    // 2. Early UART0 console
+    uart_init();
     uart_puts("\n=== AuroraOS for Magie S31 V2 (ESP32-S31 RV32IMAC) ===\n");
 
+    // 3. Initialize VFS and mount /tmp (RamFile) + /storage (LittleFS)
     VfsManager::instance().init();
-    probe_magie_peripherals();
 
-    uart_puts("[magie] Boot bring-up complete; entering idle WFI loop.\n");
+    static RamFile g_tmp_ramfile(4096);
+    VfsManager::instance().mount("/tmp", &g_tmp_ramfile);
+
+    static FlashBlockDevice g_magie_flash("magie_flash", 4096, 4); // 16 KiB SRAM backing store
+    static PhotonCacheLayer g_photon_cache(g_magie_flash);
+    static LittleFsAdapter g_magie_lfs(g_photon_cache, 4096, 4);
+
+    DeviceRegistry::instance().register_device(&g_magie_flash);
+    if (g_magie_lfs.mount()) {
+        auroraos::magie::system_state().storage_mounted = true;
+        uart_puts("[magie] LittleFS mounted at /storage\n");
+    } else {
+        uart_puts("[magie] LittleFS mount failed\n");
+    }
+
+    // 4. Hand off to microkernel scheduler (never returns)
+    magie_kernel_main();
+
     for (;;) {
         board_enter_wfi();
     }
