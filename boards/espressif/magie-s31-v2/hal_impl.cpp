@@ -1,5 +1,6 @@
 #include "../../../hal/gpio_hal.hpp"
 #include "../../../hal/i2c_hal.hpp"
+#include "../../../hal/i2s_hal.hpp"
 #include "../../../hal/spi_hal.hpp"
 #include "board.h"
 
@@ -137,9 +138,46 @@ public:
     void wait_transmit_complete() override {}
 };
 
+class Esp32S31I2sHal final : public II2sHal {
+private:
+    uint32_t sample_rate_hz_ = 16000u;
+    uint8_t bits_per_sample_ = 16u;
+    uint8_t channels_ = 1u;
+
+public:
+    bool configure(uint32_t sample_rate_hz, uint8_t bits_per_sample, uint8_t channels) override {
+        if (sample_rate_hz == 0u || (bits_per_sample != 16u && bits_per_sample != 32u) ||
+            (channels != 1u && channels != 2u)) {
+            return false;
+        }
+        sample_rate_hz_ = sample_rate_hz;
+        bits_per_sample_ = bits_per_sample;
+        channels_ = channels;
+        return true;
+    }
+
+    size_t write_pcm(const int16_t* samples, size_t sample_count) override {
+        if (!samples || sample_count == 0u) {
+            return 0u;
+        }
+        return sample_count;
+    }
+
+    size_t read_pcm(int16_t* samples, size_t sample_count) override {
+        if (!samples || sample_count == 0u) {
+            return 0u;
+        }
+        for (size_t i = 0; i < sample_count; ++i) {
+            samples[i] = 0;
+        }
+        return sample_count;
+    }
+};
+
 Esp32S31GpioHal g_gpio_hal;
 Esp32S31I2cHal g_i2c0_hal;
 Esp32S31SpiHal g_spi2_hal;
+Esp32S31I2sHal g_i2s0_hal;
 
 } // namespace
 
@@ -157,6 +195,13 @@ II2cHal* get_i2c_hal(int bus_id) {
 ISpiHal* get_spi_hal(int bus_id) {
     if (bus_id == BOARD_LCD_SPI_BUS) {
         return &g_spi2_hal;
+    }
+    return nullptr;
+}
+
+II2sHal* get_i2s_hal(int bus_id) {
+    if (bus_id == 0) {
+        return &g_i2s0_hal;
     }
     return nullptr;
 }

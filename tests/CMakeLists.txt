@@ -218,6 +218,7 @@ set(TEST_SOURCES
     unit/test_magie_drivers.cpp
     unit/test_magie_ui.cpp
     unit/test_magie_input_power.cpp
+    unit/test_magie_media_miniapp.cpp
     unit/test_clock_app.cpp
     unit/test_wireless_ids.cpp
     unit/test_rf_spectrum.cpp

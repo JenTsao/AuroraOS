@@ -10,7 +10,11 @@
 #include "board.h"
 #include "co5300_driver.hpp"
 #include "cst820_driver.hpp"
+#include "es8311_driver.hpp"
 #include "frame_scheduler_v2.hpp"
+#include "magie_app_bridge.hpp"
+#include "magie_asset_player.hpp"
+#include "magie_haptic.hpp"
 #include "magie_input_router.hpp"
 #include "magie_power_controller.hpp"
 #include "magie_ui_app.hpp"
@@ -33,6 +37,7 @@ struct MagieSystemState {
     bool imu_ready = false;
     bool touch_ready = false;
     bool display_ready = false;
+    bool audio_ready = false;
     bool storage_mounted = false;
 
     uint32_t ui_frames = 0;
@@ -74,6 +79,21 @@ inline auroraos::input::Cst820Driver& touch_driver() noexcept {
 inline display::Co5300Driver& display_driver() noexcept {
     static display::Co5300Driver drv;
     return drv;
+}
+
+inline auroraos::audio::Es8311Driver& audio_driver() noexcept {
+    static auroraos::audio::Es8311Driver drv;
+    return drv;
+}
+
+inline media::MagieHapticService& haptic_service() noexcept {
+    static media::MagieHapticService svc;
+    return svc;
+}
+
+inline media::MagieAssetManager& asset_manager() noexcept {
+    static media::MagieAssetManager mgr;
+    return mgr;
 }
 
 inline void print_u32(uint32_t val) {
@@ -134,6 +154,14 @@ inline void probe_board_peripherals() {
         display_driver().set_window(0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
         uart_puts("[magie] Display CO5300 466x466 QSPI: initialized\n");
     }
+
+    audio_driver().configure(i2c, hal::get_i2s_hal(0), gpio, PIN_AUDIO_PA_CTRL, I2C_ADDR_CODEC);
+    st.audio_ready = audio_driver().init();
+    uart_puts(st.audio_ready ? "[magie] Audio ES8311+NS4150B: OK\n"
+                             : "[magie] Audio ES8311+NS4150B: deferred (I2C stub/NACK)\n");
+
+    haptic_service().init(gpio, PIN_HAPTIC);
+    asset_manager().reset();
 }
 
 // =============================================================================
@@ -214,6 +242,8 @@ inline void magie_daemon_task() {
         }
 
         pwr.on_tick(kDaemonPeriodMs);
+        haptic_service().on_tick(kDaemonPeriodMs);
+        asset_manager().advance_time(kDaemonPeriodMs);
         Scheduler::instance().sleep_ms(kDaemonPeriodMs);
     }
 }
@@ -227,12 +257,40 @@ inline void handle_shell_command(const char* cmd) {
     if (strcmp(cmd, "help") == 0) {
         uart_puts("Magie S31 V2 commands:\n"
                   "  help          - Show commands\n"
-                  "  status        - Show PMIC/RTC/IMU/Touch/Display/Storage/PSRAM state\n"
+                  "  status        - Show PMIC/RTC/IMU/Touch/Display/Audio/Storage/PSRAM state\n"
                   "  power         - Show power state machine and wake reason\n"
                   "  page <0..3>   - Switch round UI screen (0:ornament 1:watch 2:hub 3:power)\n"
                   "  bright <0..3> - Set display brightness preset\n"
+                  "  beep          - Play 880 Hz audio confirmation tone\n"
+                  "  haptic <0..3> - Trigger haptic feedback waveform\n"
+                  "  asset <n|m>   - Next asset (n) or toggle IMG/GIF mode (m)\n"
                   "  free          - Show KernelHeap usage\n"
                   "  ps            - Show scheduler task counters\n");
+        return;
+    }
+
+    if (strcmp(cmd, "beep") == 0) {
+        const bool ok = miniapp::MagieMiniAppHost::instance().beep(880u, 60u);
+        uart_puts(ok ? "Beep played\n" : "Audio codec unavailable\n");
+        return;
+    }
+
+    if (strncmp(cmd, "haptic ", 7) == 0 && cmd[7] >= '0' && cmd[7] <= '3' && cmd[8] == '\0') {
+        const uint8_t pat = static_cast<uint8_t>(cmd[7] - '0');
+        miniapp::MagieMiniAppHost::instance().trigger_haptic(pat);
+        uart_puts("Haptic pattern triggered\n");
+        return;
+    }
+
+    if (strcmp(cmd, "asset n") == 0) {
+        miniapp::MagieMiniAppHost::instance().next_asset();
+        uart_puts("Next asset selected\n");
+        return;
+    }
+
+    if (strcmp(cmd, "asset m") == 0) {
+        miniapp::MagieMiniAppHost::instance().toggle_mode();
+        uart_puts("Toggled IMG/GIF mode\n");
         return;
     }
 
@@ -374,6 +432,11 @@ extern "C" void magie_kernel_main(void) {
     auroraos::magie::input::MagieInputRouter::instance().reset();
     auroraos::magie::ui::MagieUiApp::instance().init(&auroraos::magie::display_driver(), auroraos::hal::get_gpio_hal(),
                                                      PIN_LCD_TE);
+    auroraos::magie::miniapp::MagieMiniAppHost::instance().bind(
+        &auroraos::magie::ui::MagieUiApp::instance(), &auroraos::magie::power::MagiePowerController::instance(),
+        &auroraos::magie::asset_manager(), &auroraos::magie::audio_driver(), &auroraos::magie::haptic_service(),
+        &auroraos::magie::system_state().last_touch, &auroraos::magie::system_state().imu_sample,
+        &auroraos::magie::system_state().vbat_mv);
 
     auroraos::kernel::SyscallDispatcher::init();
     Scheduler& sched = Scheduler::instance();
