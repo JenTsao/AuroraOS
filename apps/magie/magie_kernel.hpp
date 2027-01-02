@@ -11,6 +11,7 @@
 #include "co5300_driver.hpp"
 #include "cst820_driver.hpp"
 #include "frame_scheduler_v2.hpp"
+#include "magie_ui_app.hpp"
 #include "memory.hpp"
 #include "pcf8563_driver.hpp"
 #include "qmi8658_driver.hpp"
@@ -138,8 +139,31 @@ inline void probe_board_peripherals() {
 // =============================================================================
 inline void magie_ui_task() {
     MagieSystemState& st = system_state();
+    ui::MagieUiApp& app = ui::MagieUiApp::instance();
     for (;;) {
         if (st.display_ready) {
+            ui::MagieUiTelemetry t{};
+            t.battery_pct = st.battery_pct;
+            t.vbat_mv = st.vbat_mv;
+            t.charge_state = st.pmic_status.charge_state;
+            t.vbus_good = st.pmic_status.vbus_good;
+            t.imu_active = st.imu_ready;
+            t.storage_mounted = st.storage_mounted;
+            t.te_sync_enabled = app.te_sync_enabled();
+            t.brightness = display_driver().brightness();
+            if (st.rtc_ready) {
+                rtc::BrokenDownTime now{};
+                if (rtc_driver().get_time(now) == rtc::RtcError::kOk) {
+                    t.year = now.year;
+                    t.month = now.month;
+                    t.day = now.day;
+                    t.hour = now.hour;
+                    t.minute = now.minute;
+                    t.second = now.second;
+                }
+            }
+            app.sync_telemetry(t);
+            app.on_frame_render();
             ++st.ui_frames;
         }
         FrameSchedulerV2::instance().wait_for_next_frame();
@@ -191,10 +215,31 @@ inline void handle_shell_command(const char* cmd) {
 
     if (strcmp(cmd, "help") == 0) {
         uart_puts("Magie S31 V2 commands:\n"
-                  "  help    - Show commands\n"
-                  "  status  - Show PMIC/RTC/IMU/Touch/Display/Storage/PSRAM state\n"
-                  "  free    - Show KernelHeap usage\n"
-                  "  ps      - Show scheduler task counters\n");
+                  "  help          - Show commands\n"
+                  "  status        - Show PMIC/RTC/IMU/Touch/Display/Storage/PSRAM state\n"
+                  "  page <0..3>   - Switch round UI screen (0:ornament 1:watch 2:hub 3:power)\n"
+                  "  bright <0..3> - Set display brightness preset\n"
+                  "  free          - Show KernelHeap usage\n"
+                  "  ps            - Show scheduler task counters\n");
+        return;
+    }
+
+    if (strncmp(cmd, "page ", 5) == 0 && cmd[5] >= '0' && cmd[5] <= '3' && cmd[6] == '\0') {
+        const uint8_t idx = static_cast<uint8_t>(cmd[5] - '0');
+        ui::MagieUiApp::instance().switch_page(static_cast<ui::MagiePage>(idx));
+        uart_puts("Switched page to ");
+        print_u32(idx);
+        uart_puts("\n");
+        return;
+    }
+
+    if (strncmp(cmd, "bright ", 7) == 0 && cmd[7] >= '0' && cmd[7] <= '3' && cmd[8] == '\0') {
+        static constexpr uint8_t kLevels[4] = {0x40, 0x80, 0xC0, 0xFF};
+        const uint8_t lvl = kLevels[static_cast<uint8_t>(cmd[7] - '0')];
+        ui::MagieUiApp::instance().set_brightness(lvl);
+        uart_puts("Brightness set to ");
+        print_u32(lvl);
+        uart_puts("\n");
         return;
     }
 
@@ -299,6 +344,8 @@ extern "C" void magie_kernel_main(void) {
     }
 
     auroraos::magie::probe_board_peripherals();
+    auroraos::magie::ui::MagieUiApp::instance().init(&auroraos::magie::display_driver(), auroraos::hal::get_gpio_hal(),
+                                                     PIN_LCD_TE);
 
     auroraos::kernel::SyscallDispatcher::init();
     Scheduler& sched = Scheduler::instance();
