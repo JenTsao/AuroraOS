@@ -49,7 +49,10 @@ SECTIONS
         _edata = .;
     } > RAM AT> FLASH
 
-    .bss : {
+    /* (NOLOAD) prevents GNU ld from merging .bss into .data's FLASH-LMA PT_LOAD
+       segment (which caused QEMU's ELF loader to zero .bss inside read-only
+       stellaris.flash). Reset_Handler zeroes [_sbss, _ebss) in SRAM at boot. */
+    .bss (NOLOAD) : {
         . = ALIGN(8);
         _sbss = .;
         __bss_start__ = _sbss;

@@ -29,4 +29,7 @@
 // Watchdog Timer 基地址 (LM3S6965 WDT registers)
 #define BOARD_WDT_BASE 0x40000000U
 
+// QEMU lm3s6965evb NVIC does not implement DEMCR (0xE000EDFC) / DWT CYCCNT.
+#define BOARD_HAS_DWT 0
+
 #endif // BOARD_H

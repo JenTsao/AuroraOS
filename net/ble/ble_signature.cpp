@@ -12,13 +12,13 @@ void BleSignatureVerifier::init(const uint8_t* override_pub_key) {
     if (override_pub_key) {
         memcpy(public_key_, override_pub_key, 32);
     } else {
-#ifdef AURORA_HOST_TEST
-        memset(public_key_, 0x00, 32);
-#else
+#if defined(SOC_AMBIQ_APOLLO3_BLUE) && !defined(AURORA_HOST_TEST)
         // 生产环境中此值从 Apollo3 OTP 或 Secure Element 加载
         // 与 OTA(0x400E0000) 分离，这里取 0x400E0020
         const uint8_t* hardware_key = reinterpret_cast<const uint8_t*>(0x400E0020);
         memcpy(public_key_, hardware_key, 32);
+#else
+        memset(public_key_, 0x00, 32);
 #endif
     }
     failure_count_ = 0;

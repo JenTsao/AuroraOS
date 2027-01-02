@@ -98,16 +98,22 @@ inline bool in_interrupt() noexcept {
 }
 
 // =====================================================================
-// DWT 周期计数器 (Cortex-M3/M4/M7 硬件支持)
+// DWT 周期计数器 (Cortex-M3/M4/M7 硬件支持；QEMU lm3s6965evb 等无 DEMCR/DWT 的板型回退 SysTick)
 // =====================================================================
 inline void init_dwt() {
+#if !defined(BOARD_HAS_DWT) || BOARD_HAS_DWT
     *reinterpret_cast<volatile uint32_t*>(DEMCR_ADDR) |= (1UL << 24);
     *reinterpret_cast<volatile uint32_t*>(DWT_CYCCNT_ADDR) = 0;
     *reinterpret_cast<volatile uint32_t*>(DWT_CTRL_ADDR) |= 1;
+#endif
 }
 
 inline uint32_t get_cycle() {
+#if !defined(BOARD_HAS_DWT) || BOARD_HAS_DWT
     return *reinterpret_cast<volatile uint32_t*>(DWT_CYCCNT_ADDR);
+#else
+    return *reinterpret_cast<volatile uint32_t*>(SYST_CVR_ADDR);
+#endif
 }
 
 inline uint32_t get_cycles_per_us() {
